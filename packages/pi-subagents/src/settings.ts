@@ -2,8 +2,8 @@
 // - Global:  ~/.pi/agent/subagents.json (agentDir injected at construction) — manual defaults, never written here
 // - Project: <cwd>/.pi/subagents.json — written by /agents → Settings; overrides global on load
 
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { type LayeredSettingsSource, loadLayeredSettings } from "#src/layered-settings";
 import { isBelowMinimumTurns, MIN_MAX_TURNS } from "#src/lifecycle/turn-limits";
 import type { PromptInheritance } from "#src/types";
@@ -103,13 +103,14 @@ export class SettingsManager {
   private _promptInheritance: Record<string, PromptInheritance> = {};
 
   private readonly emit: SettingsEmit;
-  private readonly cwd: string;
+  private cwd: string;
+  private projectTrusted = true;
   private readonly agentDir: string;
   private readonly onMaxConcurrentChanged: (() => void) | undefined;
 
   constructor(deps: { emit: SettingsEmit; cwd: string; agentDir: string; onMaxConcurrentChanged?: () => void }) {
     this.emit = deps.emit;
-    this.cwd = deps.cwd;
+    this.cwd = resolve(deps.cwd);
     this.agentDir = deps.agentDir;
     this.onMaxConcurrentChanged = deps.onMaxConcurrentChanged;
   }
@@ -199,8 +200,21 @@ export class SettingsManager {
    * Returns the raw loaded settings object.
    */
   load(): SubagentsSettings {
-    const { legacyGraceTurns, ...settings } = loadSettings(this.agentDir, this.cwd);
+    const { legacyGraceTurns, ...settings } = loadSettings(
+      this.agentDir,
+      this.cwd,
+      this.projectTrusted,
+    );
     warnAboutRetiredSettings(settings, legacyGraceTurns === true);
+    // Reset to defaults first so switching directories or removing a key from
+    // disk does not leave stale values from an earlier load behind.
+    this._maxConcurrent = DEFAULT_MAX_CONCURRENT;
+    this._defaultMaxTurns = undefined;
+    this._wrapUpTurns = DEFAULT_WRAP_UP_TURNS;
+    this._consumedSessionRetentionMinutes = DEFAULT_CONSUMED_RETENTION_MINUTES;
+    this._unconsumedSessionRetentionMinutes = DEFAULT_UNCONSUMED_RETENTION_MINUTES;
+    this._abortAllOnInterrupt = DEFAULT_ABORT_ALL_ON_INTERRUPT;
+    this._midRunUpdates = DEFAULT_MID_RUN_UPDATES;
     if (typeof settings.maxConcurrent === "number") this.maxConcurrent = settings.maxConcurrent;
     if (typeof settings.defaultMaxTurns === "number") this.defaultMaxTurns = settings.defaultMaxTurns;
     if (typeof settings.wrapUpTurns === "number") this.wrapUpTurns = settings.wrapUpTurns;
@@ -216,6 +230,27 @@ export class SettingsManager {
     this._promptInheritance = { ...settings.promptInheritance };
     this.emit("subagents:settings_loaded", { settings });
     return settings;
+  }
+
+  /**
+   * Switch project settings to `cwd` and reload when the normalized directory
+   * or project-trust state changed. When `projectTrusted` is false, project
+   * `.pi/subagents.json` is skipped and only global settings are loaded.
+   * No-op when `cwd` is empty or matches the already-loaded directory and trust
+   * state so standard CLI startup does not emit duplicate `subagents:settings_loaded`
+   * events.
+   */
+  reloadForCwd(cwd: string, projectTrusted = true): void {
+    if (!cwd) return;
+    const resolvedCwd = resolve(cwd);
+    if (resolvedCwd === this.cwd && projectTrusted === this.projectTrusted) return;
+    const previousMaxConcurrent = this._maxConcurrent;
+    this.cwd = resolvedCwd;
+    this.projectTrusted = projectTrusted;
+    this.load();
+    if (this._maxConcurrent !== previousMaxConcurrent) {
+      this.onMaxConcurrentChanged?.();
+    }
   }
 
   /**
@@ -433,8 +468,15 @@ function projectPath(cwd: string): string {
   return join(cwd, ".pi", "subagents.json");
 }
 
-/** Load merged settings: global provides defaults, project overrides. */
-export function loadSettings(agentDir: string, cwd: string): SubagentsSettings {
+/** Load merged settings: global provides defaults, project overrides when trusted. */
+export function loadSettings(
+  agentDir: string,
+  cwd: string,
+  projectTrusted = true,
+): SubagentsSettings {
+  if (!projectTrusted) {
+    return loadGlobalSettingsOnly(agentDir);
+  }
   return loadLayeredSettings({
     agentDir,
     cwd,
@@ -442,6 +484,18 @@ export function loadSettings(agentDir: string, cwd: string): SubagentsSettings {
     sanitize,
     warnLabel: "pi-subagents",
   } satisfies LayeredSettingsSource<SubagentsSettings>);
+}
+
+function loadGlobalSettingsOnly(agentDir: string): SubagentsSettings {
+  const path = join(agentDir, "subagents.json");
+  if (!existsSync(path)) return {};
+  try {
+    return sanitize(JSON.parse(readFileSync(path, "utf-8")));
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.warn(`[pi-subagents] Ignoring malformed settings at ${path}: ${reason}`);
+    return {};
+  }
 }
 
 /**

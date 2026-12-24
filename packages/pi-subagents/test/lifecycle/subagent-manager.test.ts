@@ -1652,6 +1652,36 @@ describe("SubagentManager", () => {
 
       expect(manager.workspaceProvider).toBe(second);
     });
+
+    it("passes snapshot.cwd as baseCwd to WorkspaceProvider.prepare when it differs from manager baseCwd", async () => {
+      const { factory } = createSessionFactory();
+      ({ manager } = createManager({ createSubagentSession: factory, baseCwd: "/host" }));
+      const prepare = vi.fn(async () => makeWorkspace("/ws/dir"));
+      manager.registerWorkspaceProvider({ prepare });
+
+      const id = manager.spawn({ ...STUB_SNAPSHOT, cwd: "/project-a" }, "general-purpose", "test", {
+        description: "session cwd workspace",
+        background: { kind: "explicit", isBackground: true },
+      });
+      await manager.getRecord(id)!.promise;
+
+      expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ baseCwd: "/project-a" }));
+    });
+
+    it("falls back to manager baseCwd when snapshot.cwd is empty", async () => {
+      const { factory } = createSessionFactory();
+      ({ manager } = createManager({ createSubagentSession: factory, baseCwd: "/host" }));
+      const prepare = vi.fn(async () => makeWorkspace("/ws/dir"));
+      manager.registerWorkspaceProvider({ prepare });
+
+      const id = manager.spawn({ ...STUB_SNAPSHOT, cwd: "" }, "general-purpose", "test", {
+        description: "fallback cwd workspace",
+        background: { kind: "explicit", isBackground: true },
+      });
+      await manager.getRecord(id)!.promise;
+
+      expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ baseCwd: "/host" }));
+    });
   });
 
   describe("resume", () => {
