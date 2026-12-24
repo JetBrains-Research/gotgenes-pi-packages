@@ -70,10 +70,13 @@ export default function (pi: ExtensionAPI) {
     createWorkspaceNoticeRenderer(),
   );
 
-  const registry = new AgentTypeRegistry(() => loadCustomAgents(process.cwd()));
-
   // ---- Runtime: all mutable extension state in one place ----
   const runtime = createSubagentRuntime();
+  let loadedCwd = process.cwd();
+
+  const registry = new AgentTypeRegistry(() =>
+    loadCustomAgents(runtime.currentCtx?.cwd ?? process.cwd()),
+  );
 
   // ---- Notification system ----
   // Owns completion nudges and live-activity cleanup. The widget detects finished
@@ -94,7 +97,7 @@ export default function (pi: ExtensionAPI) {
   // onMaxConcurrentChanged is wired to the limiter directly (closure captures by reference).
   const settings = new SettingsManager({
     emit: (event, payload) => pi.events.emit(event, payload),
-    cwd: process.cwd(),
+    cwd: loadedCwd,
     agentDir: getAgentDir(),
     onMaxConcurrentChanged: () => limiter.recheck(),
   });
@@ -207,12 +210,27 @@ export default function (pi: ExtensionAPI) {
   const service = new SubagentsServiceAdapter(manager, resolveModel, runtime);
   publishSubagentsService(service);
 
+  const registerAgentTool = () => {
+    pi.registerTool(
+      new AgentTool(manager, runtime, settings, registry, getAgentDir()).toToolDefinition(),
+    );
+  };
+
+  const syncSessionCwd = (cwd: string): void => {
+    if (!cwd || cwd === loadedCwd) return;
+    loadedCwd = cwd;
+    settings.reloadForCwd(cwd);
+    registry.reload();
+    registerAgentTool();
+  };
+
   const lifecycle = new SessionLifecycleHandler(
     runtime,
     manager,
     () => notifications.dispose(),
     unpublishSubagentsService,
     (message, options) => pi.sendMessage(message, options),
+    syncSessionCwd,
   );
 
   // Live widget: constructed after the manager (it polls listAgents()) and
@@ -251,7 +269,7 @@ export default function (pi: ExtensionAPI) {
 
   // ---- Agent tool ----
 
-  pi.registerTool(new AgentTool(manager, runtime, settings, registry, getAgentDir()).toToolDefinition());
+  registerAgentTool();
 
   // ---- get_subagent_result tool ----
 
