@@ -10,7 +10,7 @@
  */
 
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -51,6 +51,7 @@ import { deriveSubagentSessionDir } from "#src/session/session-dir";
 import { SettingsManager } from "#src/settings";
 import { AgentTool } from "#src/tools/agent-tool";
 import { GetResultTool } from "#src/tools/get-result-tool";
+import { buildAgentGuidelines, buildTypeListText } from "#src/tools/helpers";
 import { SteerTool } from "#src/tools/steer-tool";
 import { AgentWidget } from "#src/ui/agent-widget";
 import {
@@ -70,10 +71,15 @@ export default function (pi: ExtensionAPI) {
     createWorkspaceNoticeRenderer(),
   );
 
-  const registry = new AgentTypeRegistry(() => loadCustomAgents(process.cwd()));
-
   // ---- Runtime: all mutable extension state in one place ----
   const runtime = createSubagentRuntime();
+  let loadedCwd = resolve(process.cwd());
+  let loadedTrusted = true;
+  const agentDir = getAgentDir();
+
+  const registry = new AgentTypeRegistry(() =>
+    loadCustomAgents(loadedCwd, loadedTrusted),
+  );
 
   // ---- Notification system ----
   // Owns completion nudges and live-activity cleanup. The widget detects finished
@@ -94,7 +100,7 @@ export default function (pi: ExtensionAPI) {
   // onMaxConcurrentChanged is wired to the limiter directly (closure captures by reference).
   const settings = new SettingsManager({
     emit: (event, payload) => pi.events.emit(event, payload),
-    cwd: process.cwd(),
+    cwd: loadedCwd,
     agentDir: getAgentDir(),
     onMaxConcurrentChanged: () => limiter.recheck(),
   });
@@ -207,6 +213,46 @@ export default function (pi: ExtensionAPI) {
   const service = new SubagentsServiceAdapter(manager, resolveModel, runtime);
   publishSubagentsService(service);
 
+  const renderAgentToolSignature = (): string =>
+    JSON.stringify([
+      buildTypeListText(registry, agentDir),
+      registry.getAvailableTypes(),
+      buildAgentGuidelines(registry),
+    ]);
+
+  let registeredToolSignature = "";
+  const registerAgentTool = () => {
+    pi.registerTool(
+      new AgentTool(manager, runtime, settings, registry, agentDir).toToolDefinition(),
+    );
+    registeredToolSignature = renderAgentToolSignature();
+  };
+
+  const syncSessionCwd = (ctx: {
+    readonly cwd?: string;
+    readonly isProjectTrusted?: () => boolean;
+  }): void => {
+    if (!ctx.cwd) return;
+    const nextCwd = resolve(ctx.cwd);
+    const nextTrusted = ctx.isProjectTrusted?.() !== false;
+    if (nextCwd === loadedCwd && nextTrusted === loadedTrusted) return;
+    const prevCwd = loadedCwd;
+    const prevTrusted = loadedTrusted;
+    loadedCwd = nextCwd;
+    loadedTrusted = nextTrusted;
+    try {
+      settings.reloadForCwd(nextCwd, nextTrusted);
+      registry.reload();
+      if (renderAgentToolSignature() !== registeredToolSignature) {
+        registerAgentTool();
+      }
+    } catch (err) {
+      loadedCwd = prevCwd;
+      loadedTrusted = prevTrusted;
+      throw err;
+    }
+  };
+
   const lifecycle = new SessionLifecycleHandler(
     runtime,
     manager,
@@ -226,6 +272,7 @@ export default function (pi: ExtensionAPI) {
   const widgetEvents = new WidgetEventsHandler(widget);
 
   pi.on("session_start", (event, ctx) => lifecycle.handleSessionStart(event, ctx));
+  pi.on("session_start", (_event, ctx) => syncSessionCwd(ctx));
   pi.on("session_start", (event, ctx) => widgetEvents.handleSessionStart(event, ctx));
   pi.on("session_before_switch", () => lifecycle.handleSessionBeforeSwitch());
   pi.on("session_shutdown", (event) => lifecycle.handleSessionShutdown(event));
@@ -251,7 +298,7 @@ export default function (pi: ExtensionAPI) {
 
   // ---- Agent tool ----
 
-  pi.registerTool(new AgentTool(manager, runtime, settings, registry, getAgentDir()).toToolDefinition());
+  registerAgentTool();
 
   // ---- get_subagent_result tool ----
 

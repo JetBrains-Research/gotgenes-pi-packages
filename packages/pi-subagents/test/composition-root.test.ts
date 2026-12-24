@@ -133,7 +133,7 @@ function makeSessionStartCtx(
   return {
     hasUI,
     ui,
-    cwd: "/tmp",
+    cwd: process.cwd(),
     model: undefined,
     modelRegistry: parentRegistry,
     sessionManager: {
@@ -599,20 +599,25 @@ describe("composition root: child project trust", () => {
 
   describe("under excludedExtensionPackages", () => {
     let settingsDir: string;
+    let originalAgentDir: string | undefined;
 
     beforeEach(() => {
       settingsDir = mkdtempSync(join(tmpdir(), "pi-root-trust-"));
-      mkdirSync(join(settingsDir, ".pi"), { recursive: true });
       writeFileSync(
-        join(settingsDir, ".pi", "subagents.json"),
+        join(settingsDir, "subagents.json"),
         JSON.stringify({ excludedExtensionPackages: ["npm:excluded-pkg"] }),
       );
-      // The root reads its own settings from process.cwd(), so point it at the fixture.
+      // Untrusted sessions ignore project `.pi/subagents.json`, so configure
+      // excludedExtensionPackages in the user's global agent dir.
+      originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+      process.env.PI_CODING_AGENT_DIR = settingsDir;
       vi.spyOn(process, "cwd").mockReturnValue(settingsDir);
     });
 
     afterEach(() => {
       vi.mocked(process.cwd).mockRestore();
+      if (originalAgentDir == null) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
       rmSync(settingsDir, { recursive: true, force: true });
     });
 
@@ -667,5 +672,154 @@ describe("composition root: shutdown notice", () => {
       },
       { triggerTurn: false },
     );
+  });
+});
+
+describe("composition root: session cwd sync", () => {
+  let hostDir: string;
+  let projectDir: string;
+
+  beforeEach(() => {
+    hostDir = mkdtempSync(join(tmpdir(), "pi-root-host-"));
+    projectDir = mkdtempSync(join(tmpdir(), "pi-root-project-"));
+    mkdirSync(join(projectDir, ".pi", "agents"), { recursive: true });
+    writeFileSync(
+      join(projectDir, ".pi", "subagents.json"),
+      JSON.stringify({ promptInheritance: { "claude-bridge": "portable" } }),
+    );
+    writeFileSync(
+      join(projectDir, ".pi", "agents", "session-cwd-fixture-agent.md"),
+      "---\nname: session-cwd-fixture-agent\ndescription: Fixture agent in projectDir\n---\nReview the diff.\n",
+    );
+    vi.spyOn(process, "cwd").mockReturnValue(hostDir);
+  });
+
+  afterEach(() => {
+    vi.mocked(process.cwd).mockRestore();
+    rmSync(hostDir, { recursive: true, force: true });
+    rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  it("reloads settings, custom agents, and the subagent tool when session_start provides a different ctx.cwd", async () => {
+    vi.mocked(createSubagentSession).mockClear();
+    vi.mocked(createSubagentSession).mockResolvedValue(
+      toSubagentSession(createSubagentSessionStub(createMockSession(), "/sessions/child.jsonl")),
+    );
+    const { pi, tools, fire } = makePi();
+    subagentsExtension(pi);
+
+    expect(tools.get("subagent").description).not.toContain("session-cwd-fixture-agent");
+    const registerCallsBefore = vi.mocked(pi.registerTool).mock.calls.length;
+
+    const ctx = makeSessionStartCtx(makeParentRegistry().registry, makeRecordingUI());
+    ctx.cwd = projectDir;
+    await fire("session_start", {}, ctx);
+
+    expect(vi.mocked(pi.registerTool).mock.calls.length).toBe(registerCallsBefore + 1);
+    expect(tools.get("subagent").description).toContain("session-cwd-fixture-agent");
+
+    const prepare = vi.fn(async () => undefined);
+    const disposeProvider = getSubagentsService()!.registerWorkspaceProvider({ prepare });
+    try {
+      await tools.get("subagent").execute(
+        "tool-call-1",
+        {
+          prompt: "hi",
+          description: "child",
+          subagent_type: "session-cwd-fixture-agent",
+          run_in_background: true,
+        },
+        undefined,
+        undefined,
+      );
+      await vi.waitFor(() => {
+        expect(createSubagentSession).toHaveBeenCalled();
+      });
+      const [params, deps] = vi.mocked(createSubagentSession).mock.calls[0];
+      expect(params.type).toBe("session-cwd-fixture-agent");
+      expect(deps.registry.resolveAgentConfig("session-cwd-fixture-agent").description).toBe(
+        "Fixture agent in projectDir",
+      );
+      expect(deps.resolvePromptInheritance("claude-bridge")).toBe("portable");
+      expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ baseCwd: projectDir }));
+    } finally {
+      disposeProvider();
+      await fire("session_shutdown", {}, {});
+    }
+  });
+
+  it("skips redundant reloads and tool re-registration when session_start ctx.cwd matches process.cwd() (even with trailing slash)", async () => {
+    const { pi, fire } = makePi();
+    subagentsExtension(pi);
+
+    const registerCallsBefore = vi.mocked(pi.registerTool).mock.calls.length;
+    vi.mocked(pi.events.emit).mockClear();
+
+    const ctx = makeSessionStartCtx(makeParentRegistry().registry, makeRecordingUI());
+    ctx.cwd = `${hostDir}/`;
+    await fire("session_start", {}, ctx);
+
+    expect(vi.mocked(pi.registerTool).mock.calls.length).toBe(registerCallsBefore);
+    expect(pi.events.emit).not.toHaveBeenCalledWith("subagents:settings_loaded", expect.anything());
+
+    await fire("session_shutdown", {}, {});
+  });
+
+  it("skips pi.registerTool() on cwd change when rendered agent tool metadata did not change", async () => {
+    const cleanProjectDir = mkdtempSync(join(tmpdir(), "pi-root-clean-"));
+    try {
+      const { pi, fire } = makePi();
+      subagentsExtension(pi);
+
+      const registerCallsBefore = vi.mocked(pi.registerTool).mock.calls.length;
+      const ctx = makeSessionStartCtx(makeParentRegistry().registry, makeRecordingUI());
+      ctx.cwd = cleanProjectDir;
+      await fire("session_start", {}, ctx);
+
+      expect(vi.mocked(pi.registerTool).mock.calls.length).toBe(registerCallsBefore);
+
+      await fire("session_shutdown", {}, {});
+    } finally {
+      rmSync(cleanProjectDir, { recursive: true, force: true });
+    }
+  });
+
+  it("skips project settings and project custom agents when ctx.isProjectTrusted() returns false", async () => {
+    vi.mocked(createSubagentSession).mockClear();
+    vi.mocked(createSubagentSession).mockResolvedValue(
+      toSubagentSession(createSubagentSessionStub(createMockSession(), "/sessions/child.jsonl")),
+    );
+    const { pi, tools, fire } = makePi();
+    subagentsExtension(pi);
+
+    const registerCallsBefore = vi.mocked(pi.registerTool).mock.calls.length;
+    const ctx = makeSessionStartCtx(makeParentRegistry().registry, makeRecordingUI());
+    ctx.cwd = projectDir;
+    ctx.isProjectTrusted = () => false;
+    await fire("session_start", {}, ctx);
+
+    expect(vi.mocked(pi.registerTool).mock.calls.length).toBe(registerCallsBefore);
+    expect(tools.get("subagent").description).not.toContain("session-cwd-fixture-agent");
+
+    await tools.get("subagent").execute(
+      "tool-call-untrusted",
+      {
+        prompt: "hi",
+        description: "child",
+        subagent_type: "session-cwd-fixture-agent",
+        run_in_background: true,
+      },
+      undefined,
+      undefined,
+    );
+    await vi.waitFor(() => {
+      expect(createSubagentSession).toHaveBeenCalled();
+    });
+    const [params, deps] = vi.mocked(createSubagentSession).mock.calls[0];
+    // Untrusted project agent was not loaded, so unknown type fell back to general-purpose.
+    expect(params.type).toBe("general-purpose");
+    expect(deps.resolvePromptInheritance("claude-bridge")).toBe("full");
+
+    await fire("session_shutdown", {}, {});
   });
 });

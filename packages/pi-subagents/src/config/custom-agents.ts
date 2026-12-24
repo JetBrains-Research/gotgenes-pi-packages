@@ -20,13 +20,15 @@ import type { AgentConfig } from "#src/types";
  * Project-level agents override global ones with the same name.
  * Any name is allowed — names matching defaults (e.g. "Explore") override them.
  */
-export function loadCustomAgents(cwd: string): Map<string, AgentConfig> {
+export function loadCustomAgents(cwd: string, projectTrusted = true): Map<string, AgentConfig> {
   const globalDir = join(getAgentDir(), "agents");
-  const projectDir = join(cwd, ".pi", "agents");
 
   const agents = new Map<string, AgentConfig>();
-  loadFromDir(globalDir, agents, "global");   // lower priority
-  loadFromDir(projectDir, agents, "project");  // higher priority (overwrites)
+  loadFromDir(globalDir, agents, "global"); // lower priority
+  if (projectTrusted) {
+    const projectDir = join(cwd, ".pi", "agents");
+    loadFromDir(projectDir, agents, "project"); // higher priority (overwrites)
+  }
   return agents;
 }
 

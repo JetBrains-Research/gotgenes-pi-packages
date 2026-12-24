@@ -176,7 +176,7 @@ export interface SubagentManagerOptions {
   createSubagentSession: (params: CreateSubagentSessionParams) => Promise<SubagentSession>;
   /** Concurrency limiter — schedules background run thunks against the limit (high-priority FIFO ahead of normal FIFO). */
   limiter: ConcurrencyLimiter;
-  /** Base working directory handed to a workspace provider (the parent cwd). */
+  /** Fallback base working directory handed to a workspace provider when `snapshot.cwd` is empty. */
   baseCwd: string;
   getRunConfig?: () => RunConfig;
   /** Live accessor for the session-retention windows; defaults applied when absent. */
@@ -370,7 +370,7 @@ export class SubagentManager {
         createSubagentSession: this.createSubagentSession,
         snapshot,
         prompt,
-        baseCwd: this.baseCwd,
+        baseCwd: snapshot.cwd || this.baseCwd,
         observer: this.buildObserver(options),
         getRunConfig: this.getRunConfig,
         getWorkspaceProvider: () => this._workspaceProvider,
