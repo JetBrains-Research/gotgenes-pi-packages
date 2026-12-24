@@ -93,6 +93,53 @@ describe("SessionLifecycleHandler", () => {
       await pending;
       expect(settled).toBe(true);
     });
+
+    it("invokes onSessionCwdChange with ctx.cwd after setting context and before clearing completed", async () => {
+      const callOrder: string[] = [];
+      const onSessionCwdChange = vi.fn((cwd: string) => {
+        callOrder.push(`onSessionCwdChange:${cwd}`);
+      });
+      mockSetSessionContext.mockImplementation(() => {
+        callOrder.push("setSessionContext");
+      });
+      mockClearCompleted.mockImplementation(() => {
+        callOrder.push("clearCompleted");
+        return Promise.resolve();
+      });
+      const handlerWithCwd = new SessionLifecycleHandler(
+        runtime,
+        manager,
+        mockDisposeNotifications,
+        mockUnpublishService,
+        mockSendMessage,
+        onSessionCwdChange,
+      );
+
+      await handlerWithCwd.handleSessionStart({}, { cwd: "/other/project" });
+
+      expect(callOrder).toEqual([
+        "setSessionContext",
+        "onSessionCwdChange:/other/project",
+        "clearCompleted",
+      ]);
+    });
+
+    it("skips onSessionCwdChange when ctx.cwd is missing or empty", async () => {
+      const onSessionCwdChange = vi.fn();
+      const handlerWithCwd = new SessionLifecycleHandler(
+        runtime,
+        manager,
+        mockDisposeNotifications,
+        mockUnpublishService,
+        mockSendMessage,
+        onSessionCwdChange,
+      );
+
+      await handlerWithCwd.handleSessionStart({}, {});
+      await handlerWithCwd.handleSessionStart({}, { cwd: "" });
+
+      expect(onSessionCwdChange).not.toHaveBeenCalled();
+    });
   });
 
   describe("handleSessionBeforeSwitch", () => {

@@ -36,6 +36,7 @@ export interface LifecycleRuntime {
  * - `disposeNotifications` — tears down the notification system on shutdown
  * - `unpublishService` — unpublishes the SubagentsService symbol on shutdown
  * - `sendMessage` — leaves the shutdown notice in the parent session
+ * - `onSessionCwdChange` — syncs project-scoped state when a session starts in a directory
  */
 export class SessionLifecycleHandler {
   constructor(
@@ -44,10 +45,15 @@ export class SessionLifecycleHandler {
     private readonly disposeNotifications: () => void,
     private readonly unpublishService: () => void,
     private readonly sendMessage: (message: ShutdownNotice, options: { triggerTurn: false }) => void,
+    private readonly onSessionCwdChange?: (cwd: string) => void,
   ) {}
 
   handleSessionStart(_event: unknown, ctx: unknown): Promise<void> {
-    this.runtime.setSessionContext(ctx as SessionContext);
+    const sessionCtx = ctx as SessionContext;
+    this.runtime.setSessionContext(sessionCtx);
+    if (sessionCtx.cwd) {
+      this.onSessionCwdChange?.(sessionCtx.cwd);
+    }
     return this.manager.clearCompleted();
   }
 

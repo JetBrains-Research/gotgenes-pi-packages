@@ -103,7 +103,7 @@ export class SettingsManager {
   private _promptInheritance: Record<string, PromptInheritance> = {};
 
   private readonly emit: SettingsEmit;
-  private readonly cwd: string;
+  private cwd: string;
   private readonly agentDir: string;
   private readonly onMaxConcurrentChanged: (() => void) | undefined;
 
@@ -201,6 +201,15 @@ export class SettingsManager {
   load(): SubagentsSettings {
     const { legacyGraceTurns, ...settings } = loadSettings(this.agentDir, this.cwd);
     warnAboutRetiredSettings(settings, legacyGraceTurns === true);
+    // Reset to defaults first so switching directories or removing a key from
+    // disk does not leave stale values from an earlier load behind.
+    this._maxConcurrent = DEFAULT_MAX_CONCURRENT;
+    this._defaultMaxTurns = undefined;
+    this._wrapUpTurns = DEFAULT_WRAP_UP_TURNS;
+    this._consumedSessionRetentionMinutes = DEFAULT_CONSUMED_RETENTION_MINUTES;
+    this._unconsumedSessionRetentionMinutes = DEFAULT_UNCONSUMED_RETENTION_MINUTES;
+    this._abortAllOnInterrupt = DEFAULT_ABORT_ALL_ON_INTERRUPT;
+    this._midRunUpdates = DEFAULT_MID_RUN_UPDATES;
     if (typeof settings.maxConcurrent === "number") this.maxConcurrent = settings.maxConcurrent;
     if (typeof settings.defaultMaxTurns === "number") this.defaultMaxTurns = settings.defaultMaxTurns;
     if (typeof settings.wrapUpTurns === "number") this.wrapUpTurns = settings.wrapUpTurns;
@@ -216,6 +225,22 @@ export class SettingsManager {
     this._promptInheritance = { ...settings.promptInheritance };
     this.emit("subagents:settings_loaded", { settings });
     return settings;
+  }
+
+  /**
+   * Switch project settings to `cwd` and reload when the directory changed.
+   * No-op when `cwd` is empty or matches the already-loaded directory so
+   * standard CLI startup does not emit duplicate `subagents:settings_loaded`
+   * events.
+   */
+  reloadForCwd(cwd: string): void {
+    if (!cwd || cwd === this.cwd) return;
+    const previousMaxConcurrent = this._maxConcurrent;
+    this.cwd = cwd;
+    this.load();
+    if (this._maxConcurrent !== previousMaxConcurrent) {
+      this.onMaxConcurrentChanged?.();
+    }
   }
 
   /**

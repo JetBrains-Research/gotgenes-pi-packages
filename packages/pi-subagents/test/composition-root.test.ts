@@ -133,7 +133,7 @@ function makeSessionStartCtx(
   return {
     hasUI,
     ui,
-    cwd: "/tmp",
+    cwd: process.cwd(),
     model: undefined,
     modelRegistry: parentRegistry,
     sessionManager: {
@@ -667,5 +667,96 @@ describe("composition root: shutdown notice", () => {
       },
       { triggerTurn: false },
     );
+  });
+});
+
+describe("composition root: session cwd sync", () => {
+  let hostDir: string;
+  let projectDir: string;
+
+  beforeEach(() => {
+    hostDir = mkdtempSync(join(tmpdir(), "pi-root-host-"));
+    projectDir = mkdtempSync(join(tmpdir(), "pi-root-project-"));
+    mkdirSync(join(projectDir, ".pi", "agents"), { recursive: true });
+    writeFileSync(
+      join(projectDir, ".pi", "subagents.json"),
+      JSON.stringify({ promptInheritance: { "claude-bridge": "portable" } }),
+    );
+    writeFileSync(
+      join(projectDir, ".pi", "agents", "session-cwd-fixture-agent.md"),
+      "---\nname: session-cwd-fixture-agent\ndescription: Fixture agent in projectDir\n---\nReview the diff.\n",
+    );
+    vi.spyOn(process, "cwd").mockReturnValue(hostDir);
+  });
+
+  afterEach(() => {
+    vi.mocked(process.cwd).mockRestore();
+    rmSync(hostDir, { recursive: true, force: true });
+    rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  it("reloads settings, custom agents, and the subagent tool when session_start provides a different ctx.cwd", async () => {
+    vi.mocked(createSubagentSession).mockClear();
+    vi.mocked(createSubagentSession).mockResolvedValue(
+      toSubagentSession(createSubagentSessionStub(createMockSession(), "/sessions/child.jsonl")),
+    );
+    const { pi, tools, fire } = makePi();
+    subagentsExtension(pi);
+
+    expect(tools.get("subagent").description).not.toContain("session-cwd-fixture-agent");
+    const registerCallsBefore = vi.mocked(pi.registerTool).mock.calls.length;
+
+    const ctx = makeSessionStartCtx(makeParentRegistry().registry, makeRecordingUI());
+    ctx.cwd = projectDir;
+    await fire("session_start", {}, ctx);
+
+    expect(vi.mocked(pi.registerTool).mock.calls.length).toBe(registerCallsBefore + 1);
+    expect(tools.get("subagent").description).toContain("session-cwd-fixture-agent");
+
+    const prepare = vi.fn(async () => undefined);
+    const disposeProvider = getSubagentsService()!.registerWorkspaceProvider({ prepare });
+    try {
+      await tools.get("subagent").execute(
+        "tool-call-1",
+        {
+          prompt: "hi",
+          description: "child",
+          subagent_type: "session-cwd-fixture-agent",
+          run_in_background: true,
+        },
+        undefined,
+        undefined,
+      );
+      await vi.waitFor(() => {
+        expect(createSubagentSession).toHaveBeenCalled();
+      });
+      const [params, deps] = vi.mocked(createSubagentSession).mock.calls[0];
+      expect(params.type).toBe("session-cwd-fixture-agent");
+      expect(deps.registry.resolveAgentConfig("session-cwd-fixture-agent").description).toBe(
+        "Fixture agent in projectDir",
+      );
+      expect(deps.resolvePromptInheritance("claude-bridge")).toBe("portable");
+      expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ baseCwd: projectDir }));
+    } finally {
+      disposeProvider();
+      await fire("session_shutdown", {}, {});
+    }
+  });
+
+  it("skips redundant reloads and tool re-registration when session_start ctx.cwd matches process.cwd()", async () => {
+    const { pi, fire } = makePi();
+    subagentsExtension(pi);
+
+    const registerCallsBefore = vi.mocked(pi.registerTool).mock.calls.length;
+    vi.mocked(pi.events.emit).mockClear();
+
+    const ctx = makeSessionStartCtx(makeParentRegistry().registry, makeRecordingUI());
+    ctx.cwd = hostDir;
+    await fire("session_start", {}, ctx);
+
+    expect(vi.mocked(pi.registerTool).mock.calls.length).toBe(registerCallsBefore);
+    expect(pi.events.emit).not.toHaveBeenCalledWith("subagents:settings_loaded", expect.anything());
+
+    await fire("session_shutdown", {}, {});
   });
 });

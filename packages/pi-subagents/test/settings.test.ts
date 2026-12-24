@@ -669,6 +669,134 @@ describe("SettingsManager", () => {
       sm.load();
       expect(sm.excludedExtensionPackages).toEqual([]);
     });
+
+    it("resets scalar settings to defaults when a later load omits them", () => {
+      mkdirSync(join(projectDir, ".pi"), { recursive: true });
+      const settingsPath = join(projectDir, ".pi", "subagents.json");
+      writeFileSync(
+        settingsPath,
+        JSON.stringify({
+          maxConcurrent: 8,
+          defaultMaxTurns: 50,
+          wrapUpTurns: 7,
+          consumedSessionRetentionMinutes: 20,
+          unconsumedSessionRetentionMinutes: 60,
+          abortAllOnInterrupt: false,
+          midRunUpdates: false,
+        }),
+      );
+      const sm = new SettingsManager({ emit: vi.fn(), cwd: projectDir, agentDir: globalDir });
+      sm.load();
+
+      writeFileSync(settingsPath, JSON.stringify({}));
+      sm.load();
+
+      expect(sm.maxConcurrent).toBe(4);
+      expect(sm.defaultMaxTurns).toBeUndefined();
+      expect(sm.wrapUpTurns).toBe(2);
+      expect(sm.consumedSessionRetentionMinutes).toBe(10);
+      expect(sm.unconsumedSessionRetentionMinutes).toBe(720);
+      expect(sm.abortAllOnInterrupt).toBe(true);
+      expect(sm.midRunUpdates).toBe(true);
+    });
+  });
+
+  describe("reloadForCwd()", () => {
+    let globalDir: string;
+    let projectA: string;
+    let projectB: string;
+    let projectC: string;
+
+    beforeEach(() => {
+      globalDir = mkdtempSync(join(tmpdir(), "pi-sm-reload-global-"));
+      projectA = mkdtempSync(join(tmpdir(), "pi-sm-reload-a-"));
+      projectB = mkdtempSync(join(tmpdir(), "pi-sm-reload-b-"));
+      projectC = mkdtempSync(join(tmpdir(), "pi-sm-reload-c-"));
+    });
+
+    afterEach(() => {
+      rmSync(globalDir, { recursive: true, force: true });
+      rmSync(projectA, { recursive: true, force: true });
+      rmSync(projectB, { recursive: true, force: true });
+      rmSync(projectC, { recursive: true, force: true });
+    });
+
+    it("loads settings from the new directory, resets omitted keys, and persists edits to the new directory", () => {
+      mkdirSync(join(projectA, ".pi"), { recursive: true });
+      writeFileSync(
+        join(projectA, ".pi", "subagents.json"),
+        JSON.stringify({ maxConcurrent: 8, wrapUpTurns: 7, abortAllOnInterrupt: false }),
+      );
+      mkdirSync(join(projectB, ".pi"), { recursive: true });
+      writeFileSync(
+        join(projectB, ".pi", "subagents.json"),
+        JSON.stringify({ defaultMaxTurns: 25 }),
+      );
+
+      const emit = vi.fn();
+      const sm = new SettingsManager({ emit, cwd: projectA, agentDir: globalDir });
+      sm.load();
+      emit.mockClear();
+
+      sm.reloadForCwd(projectB);
+
+      expect(sm.maxConcurrent).toBe(4);
+      expect(sm.wrapUpTurns).toBe(2);
+      expect(sm.abortAllOnInterrupt).toBe(true);
+      expect(sm.defaultMaxTurns).toBe(25);
+      expect(emit).toHaveBeenCalledExactlyOnceWith("subagents:settings_loaded", {
+        settings: { defaultMaxTurns: 25 },
+      });
+
+      sm.applyWrapUpTurns(5);
+      const writtenB = JSON.parse(readFileSync(join(projectB, ".pi", "subagents.json"), "utf-8"));
+      const writtenA = JSON.parse(readFileSync(join(projectA, ".pi", "subagents.json"), "utf-8"));
+      expect(writtenB.wrapUpTurns).toBe(5);
+      expect(writtenA.wrapUpTurns).toBe(7);
+    });
+
+    it("calls onMaxConcurrentChanged only when maxConcurrent actually changes", () => {
+      mkdirSync(join(projectA, ".pi"), { recursive: true });
+      writeFileSync(join(projectA, ".pi", "subagents.json"), JSON.stringify({ maxConcurrent: 8 }));
+      mkdirSync(join(projectB, ".pi"), { recursive: true });
+      writeFileSync(join(projectB, ".pi", "subagents.json"), JSON.stringify({ wrapUpTurns: 5 }));
+      mkdirSync(join(projectC, ".pi"), { recursive: true });
+      writeFileSync(join(projectC, ".pi", "subagents.json"), JSON.stringify({ wrapUpTurns: 6 }));
+
+      const onChanged = vi.fn();
+      const sm = new SettingsManager({
+        emit: vi.fn(),
+        cwd: projectA,
+        agentDir: globalDir,
+        onMaxConcurrentChanged: onChanged,
+      });
+      sm.load();
+
+      sm.reloadForCwd(projectB);
+      expect(onChanged).toHaveBeenCalledTimes(1);
+
+      sm.reloadForCwd(projectC);
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+
+    it("is a no-op when cwd matches the active directory or is empty", () => {
+      const emit = vi.fn();
+      const onChanged = vi.fn();
+      const sm = new SettingsManager({
+        emit,
+        cwd: projectA,
+        agentDir: globalDir,
+        onMaxConcurrentChanged: onChanged,
+      });
+      sm.load();
+      emit.mockClear();
+
+      sm.reloadForCwd(projectA);
+      sm.reloadForCwd("");
+
+      expect(emit).not.toHaveBeenCalled();
+      expect(onChanged).not.toHaveBeenCalled();
+    });
   });
 
   describe("snapshot()", () => {
