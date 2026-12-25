@@ -44,9 +44,10 @@ export function resolveInvocationModel(
   modelFromParams: boolean,
   registry: ModelRegistry | undefined,
 ): ModelResolution {
-  if (!modelInput) return { model: parentModel };
+  const trimmed = modelInput?.trim();
+  if (!trimmed) return { model: parentModel };
   if (!registry) return { error: "No model registry available." };
-  const resolved = resolveModel(modelInput, registry, parentModel?.provider);
+  const resolved = resolveModel(trimmed, registry, parentModel?.provider);
   if (typeof resolved !== "string") return { model: resolved };
   if (modelFromParams) return { error: resolved };
   return { model: parentModel };

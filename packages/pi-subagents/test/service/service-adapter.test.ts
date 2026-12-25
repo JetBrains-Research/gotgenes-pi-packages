@@ -337,6 +337,22 @@ describe("SubagentsServiceAdapter — spawn", () => {
     expect(resolveModel).toHaveBeenCalledWith("haiku", registry, undefined);
   });
 
+  it("ignores whitespace-only model option and trims surrounding whitespace before calling resolveModel", () => {
+    const resolveModel = vi.fn(() => makeModel({ id: "claude-sonnet", provider: "anthropic" }));
+    const registry = { find: () => undefined, getAll: () => [] };
+    const mgr = createManagerStub();
+    const svc = new SubagentsServiceAdapter(
+      mgr,
+      resolveModel,
+      makeRuntimeStub({ currentCtx: { ...makeStubCtx(), modelRegistry: registry } }),
+    );
+    svc.spawn("Explore", "check TODOs", { model: "   " });
+    expect(resolveModel).not.toHaveBeenCalled();
+
+    svc.spawn("Explore", "check TODOs", { model: "  haiku  " });
+    expect(resolveModel).toHaveBeenCalledWith("haiku", registry, undefined);
+  });
+
   it("passes the active session model's provider to resolveModel", () => {
     const parentModel = makeModel({ id: "claude-opus-4-6", provider: "proxy" });
     const anthropicSonnet = makeModel({ id: "claude-sonnet-4", name: "Claude Sonnet 4", provider: "anthropic" });

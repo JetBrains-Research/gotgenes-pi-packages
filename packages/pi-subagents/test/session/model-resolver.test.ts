@@ -312,6 +312,19 @@ describe("resolveInvocationModel", () => {
       expect(result).toEqual({ model: undefined });
       expect(result.error).toBeUndefined();
     });
+
+    it("treats whitespace-only modelInput as unset and inherits parentModel", () => {
+      const fromConfig = resolveInvocationModel(parentModel, "   ", false, makeRegistry());
+      expect(fromConfig).toEqual({ model: parentModel });
+
+      const fromParams = resolveInvocationModel(parentModel, " \t ", true, makeRegistry());
+      expect(fromParams).toEqual({ model: parentModel });
+    });
+
+    it("trims surrounding whitespace before resolving modelInput", () => {
+      const result = resolveInvocationModel(parentModel, "  haiku  ", true, makeRegistry());
+      expect(result).toEqual({ model: MODELS[2] });
+    });
   });
 
   describe("no model registry available", () => {
