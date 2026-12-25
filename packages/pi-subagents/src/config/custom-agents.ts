@@ -5,7 +5,11 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
-import { type AgentLoadWarning, BUILTIN_TOOL_NAMES } from "#src/config/agent-types";
+import {
+  type AgentLoadWarning,
+  BUILTIN_TOOL_NAMES,
+  setCaseInsensitive,
+} from "#src/config/agent-types";
 import { isLockableField, type LockDeclaration } from "#src/config/invocation-config";
 import { parseThinkingLevel, thinkingLevelError } from "#src/config/thinking-level";
 import { debugLog } from "#src/debug";
@@ -65,7 +69,7 @@ function loadFromDir(
     const parsed = parseAgentFrontmatter(content, filePath, onWarning);
     if (!parsed) continue;
 
-    agents.set(name, buildAgentConfig(name, parsed.frontmatter, parsed.body, source));
+    setCaseInsensitive(agents, name, buildAgentConfig(name, parsed.frontmatter, parsed.body, source));
   }
 }
 

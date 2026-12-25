@@ -65,7 +65,7 @@ export class AgentTypeRegistry implements AgentConfigLookup {
       this.loadWarnings.push(warning);
     });
     for (const [name, config] of userAgents) {
-      this.agents.set(name, config);
+      setCaseInsensitive(this.agents, name, config);
     }
   }
 
@@ -129,7 +129,8 @@ export class AgentTypeRegistry implements AgentConfigLookup {
     const config = key ? this.agents.get(key) : undefined;
     if (config) return config;
 
-    const gp = this.agents.get("general-purpose");
+    const gpKey = this.resolveKey("general-purpose");
+    const gp = gpKey ? this.agents.get(gpKey) : undefined;
     if (gp) return gp;
 
     // Absolute fallback (should never happen in practice)
@@ -155,3 +156,17 @@ export class AgentTypeRegistry implements AgentConfigLookup {
 
 /** All known built-in tool names. */
 export const BUILTIN_TOOL_NAMES: string[] = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+
+/**
+ * Insert `value` under `key`, removing any existing entry whose key differs
+ * only in case so the higher-priority override wins key casing with no duplicates.
+ */
+export function setCaseInsensitive<T>(map: Map<string, T>, key: string, value: T): void {
+  const lower = key.toLowerCase();
+  for (const existing of map.keys()) {
+    if (existing.toLowerCase() === lower && existing !== key) {
+      map.delete(existing);
+    }
+  }
+  map.set(key, value);
+}

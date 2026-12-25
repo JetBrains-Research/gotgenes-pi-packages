@@ -555,4 +555,20 @@ Agent prompt.`);
       expect(warnings).toEqual([]);
     });
   });
+
+  it("overrides global agents case-insensitively with project casing winning and no duplicates", () => {
+    const globalDir = join(tmpDir, ".pi", "agent", "agents");
+    mkdirSync(globalDir, { recursive: true });
+    writeFileSync(
+      join(globalDir, "Auditor.md"),
+      "---\ndescription: Global Auditor\n---\n\nGlobal prompt.",
+    );
+    writeAgent("auditor", "---\ndescription: Project Auditor\n---\n\nProject prompt.");
+
+    const result = loadCustomAgents(tmpDir);
+
+    expect([...result.keys()]).toEqual(["auditor"]);
+    expect(result.get("auditor")!.description).toBe("Project Auditor");
+    expect(result.get("auditor")!.source).toBe("project");
+  });
 });
