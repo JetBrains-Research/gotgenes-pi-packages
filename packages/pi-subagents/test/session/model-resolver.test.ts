@@ -148,6 +148,60 @@ describe("resolveModel", () => {
       const result = resolveModel("", makeRegistry());
       expect(typeof result).toBe("object");
     });
+
+    it.each(["anthropic/", "/sonnet", "/", " / ", "anthropic/   ", "   /sonnet"])(
+      "rejects malformed slash query %j",
+      (input) => {
+        const result = resolveModel(input, makeRegistry());
+        expect(typeof result).toBe("string");
+        expect(result).toContain(`Model not found: "${input}"`);
+      },
+    );
+  });
+
+  describe("strict explicit provider scoping", () => {
+    it("does not fuzzy-match across providers when an explicit available provider lacks the model", () => {
+      const models = [
+        makeModel({ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "anthropic" }),
+        makeModel({
+          id: "anthropic/claude-opus-4-6",
+          name: "Anthropic: Claude Opus 4.6",
+          provider: "openrouter",
+        }),
+      ];
+
+      const result = resolveModel("anthropic/opus-4-6", makeRegistry(models));
+
+      expect(typeof result).toBe("string");
+      expect(result).toContain('Model not found: "anthropic/opus-4-6"');
+    });
+
+    it("fuzzy-matches within the explicitly named available provider", () => {
+      const models = [
+        makeModel({
+          id: "anthropic/claude-haiku-4-5",
+          name: "Claude Haiku 4.5",
+          provider: "openrouter",
+        }),
+        makeModel({ id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5", provider: "anthropic" }),
+      ];
+
+      const result = resolveModel("anthropic/haiku", makeRegistry(models));
+      expect(result).toEqual(models[1]);
+    });
+
+    it("still resolves OpenRouter-style slash model IDs when the slash prefix is not an available provider", () => {
+      const models = [
+        makeModel({
+          id: "anthropic/claude-sonnet-4-5",
+          name: "Anthropic: Claude Sonnet 4.5",
+          provider: "openrouter",
+        }),
+      ];
+
+      const result = resolveModel("anthropic/claude-sonnet-4-5", makeRegistry(models));
+      expect(result).toEqual(models[0]);
+    });
   });
 
   describe("getAvailable filtering", () => {
