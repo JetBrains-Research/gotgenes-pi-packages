@@ -670,6 +670,7 @@ describe("composition root: shutdown notice", () => {
   });
 });
 
+<<<<<<< HEAD
 describe("composition root: session cwd sync", () => {
   let hostDir: string;
   let projectDir: string;
@@ -761,7 +762,7 @@ describe("composition root: session cwd sync", () => {
   });
 });
 
-describe("composition root: malformed custom agent warnings (#1191)", () => {
+describe("composition root: malformed custom agent warnings (#1191, #1196)", () => {
   let projectDir: string;
 
   beforeEach(() => {
@@ -833,6 +834,27 @@ describe("composition root: malformed custom agent warnings (#1191)", () => {
     expect(notify).toHaveBeenCalledTimes(2);
     expect(notify).toHaveBeenLastCalledWith(
       expect.stringContaining(brokenPath),
+      "warning",
+    );
+
+    await fire("session_shutdown", {}, {});
+  });
+
+  it("notifies with the unclosed-frontmatter message when an agent omits the closing ---", async () => {
+    const unclosedPath = join(projectDir, ".pi", "agents", "unclosed.md");
+    writeFileSync(unclosedPath, "---\ndescription: Missing close\ntools: read\n\nPrompt.");
+
+    const { pi, fire } = makePi();
+    subagentsExtension(pi);
+
+    const notify = vi.fn();
+    const ui = { ...makeRecordingUI(), notify };
+    const ctx = makeSessionStartCtx(makeParentRegistry().registry, ui, true);
+    ctx.cwd = projectDir;
+
+    await fire("session_start", {}, ctx);
+    expect(notify).toHaveBeenCalledWith(
+      `Skipped custom agent ${unclosedPath}: the frontmatter opened with '---' has no closing '---'`,
       "warning",
     );
 

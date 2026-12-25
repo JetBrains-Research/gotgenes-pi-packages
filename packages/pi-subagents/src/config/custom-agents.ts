@@ -94,14 +94,21 @@ function buildAgentConfig(
 }
 
 /**
- * Parse an agent markdown file's frontmatter, skipping malformed YAML instead of
- * aborting discovery for sibling agents.
+ * Parse an agent markdown file's frontmatter, skipping unclosed or malformed YAML
+ * instead of aborting discovery for sibling agents or loading with default tools.
  */
 function parseAgentFrontmatter(
   content: string,
   filePath: string,
   onWarning?: (warning: AgentLoadWarning) => void,
 ): { frontmatter: Record<string, unknown>; body: string } | undefined {
+  if (hasUnclosedFrontmatter(content)) {
+    const reason = "the frontmatter opened with '---' has no closing '---'";
+    debugLog(`parseFrontmatter ${filePath}`, reason);
+    onWarning?.({ filePath, reason });
+    return undefined;
+  }
+
   let parsed: { frontmatter: unknown; body: string };
   try {
     parsed = parseFrontmatter(content);
@@ -120,6 +127,17 @@ function parseAgentFrontmatter(
   }
 
   return { frontmatter: parsed.frontmatter, body: parsed.body };
+}
+
+/**
+ * Detect markdown frontmatter that opens with `---` and lacks a closing `---`.
+ * Mirrors Pi's `parseFrontmatter` normalization (leading UTF-8 BOM stripped,
+ * CRLF/CR normalized to LF) so unclosed files are rejected rather than parsed
+ * as frontmatter-less agents with default tools.
+ */
+function hasUnclosedFrontmatter(markdown: string): boolean {
+  const normalized = markdown.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  return normalized.startsWith("---") && !normalized.includes("\n---", 3);
 }
 
 function isPlainObject(val: unknown): val is Record<string, unknown> {
