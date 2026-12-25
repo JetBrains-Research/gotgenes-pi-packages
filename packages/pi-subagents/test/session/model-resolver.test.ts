@@ -142,11 +142,147 @@ describe("resolveModel", () => {
       expect(result).toContain("openai/gpt-4o");
     });
 
-    it("empty string matches a model (multi-part vacuous truth)", () => {
-      // Empty string splits to empty parts; every() on empty array is true
-      // This is fine — callers guard against empty input
-      const result = resolveModel("", makeRegistry());
-      expect(typeof result).toBe("object");
+    it.each(["", "   ", "---", "anthropic/-", "openai/---", "anthropic//", "anthropic/", "/sonnet", "/", " / "])(
+      "rejects blank, delimiter-only, and malformed slash query %j",
+      (input) => {
+        const result = resolveModel(input, makeRegistry());
+        expect(typeof result).toBe("string");
+        expect(result).toContain(`Model not found: "${input}"`);
+      },
+    );
+  });
+
+  describe("strict explicit provider scoping", () => {
+    it("does not fuzzy-match across providers when an explicit available provider lacks the model and lists only that provider's models", () => {
+      const models = [
+        makeModel({ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "anthropic" }),
+        makeModel({
+          id: "anthropic/claude-opus-4-6",
+          name: "Anthropic: Claude Opus 4.6",
+          provider: "openrouter",
+        }),
+      ];
+
+      const result = resolveModel("anthropic/opus-4-6", makeRegistry(models));
+
+      expect(typeof result).toBe("string");
+      expect(result).toContain('Model not found: "anthropic/opus-4-6"');
+      expect(result).toContain('Available models for provider "anthropic":');
+      expect(result).toContain("anthropic/claude-sonnet-4-6");
+      expect(result).not.toContain("openrouter/");
+    });
+
+    it("fuzzy-matches within the explicitly named available provider", () => {
+      const models = [
+        makeModel({
+          id: "anthropic/claude-haiku-4-5",
+          name: "Claude Haiku 4.5",
+          provider: "openrouter",
+        }),
+        makeModel({ id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5", provider: "anthropic" }),
+      ];
+
+      const result = resolveModel("anthropic/haiku", makeRegistry(models));
+      expect(result).toEqual(models[1]);
+    });
+
+    it("resolves exact provider/modelId case-insensitively", () => {
+      const result = resolveModel("Anthropic/Claude-Opus-4-6", makeRegistry());
+      expect(result).toEqual(MODELS[0]);
+    });
+
+    it("preserves exact bare OpenRouter slash IDs on preferredProvider without hijacking to direct anthropic", () => {
+      const models = [
+        makeModel({ id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "anthropic" }),
+        makeModel({
+          id: "anthropic/claude-sonnet-5.5",
+          name: "Anthropic: Claude Sonnet 5.5",
+          provider: "openrouter",
+        }),
+      ];
+
+      const result = resolveModel("anthropic/claude-sonnet-5.5", makeRegistry(models), "openrouter");
+      expect(result).toEqual(models[1]);
+    });
+
+    it("still resolves exact OpenRouter-style slash model IDs when the slash prefix is not an available provider", () => {
+      const models = [
+        makeModel({
+          id: "anthropic/claude-sonnet-4-5",
+          name: "Anthropic: Claude Sonnet 4.5",
+          provider: "openrouter",
+        }),
+      ];
+
+      const result = resolveModel("anthropic/claude-sonnet-4-5", makeRegistry(models));
+      expect(result).toEqual(models[0]);
+    });
+
+    it("blocks unavailable explicit <provider>/<alias> from leaking to OpenRouter or Bedrock", () => {
+      const models = [
+        makeModel({ id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", provider: "google" }),
+        makeModel({
+          id: "anthropic/claude-sonnet-4-6",
+          name: "Anthropic: Claude Sonnet 4.6",
+          provider: "openrouter",
+        }),
+        makeModel({
+          id: "us.anthropic.claude-sonnet-4-6",
+          name: "Claude Sonnet 4.6",
+          provider: "amazon-bedrock",
+        }),
+      ];
+
+      const withGoogleParent = resolveModel("anthropic/sonnet", makeRegistry(models), "google");
+      expect(typeof withGoogleParent).toBe("string");
+      expect(withGoogleParent).toContain('Model not found: "anthropic/sonnet"');
+
+      const withNoParent = resolveModel("anthropic/sonnet", makeRegistry(models));
+      expect(typeof withNoParent).toBe("string");
+      expect(withNoParent).toContain('Model not found: "anthropic/sonnet"');
+
+      // When the parent is already on openrouter, openrouter's anthropic/* models remain fuzzy-matchable.
+      const withOpenRouterParent = resolveModel("anthropic/sonnet", makeRegistry(models), "openrouter");
+      expect(withOpenRouterParent).toEqual(models[1]);
+    });
+
+    it("does not match provider substrings like 'pro' on proxy:ingrazzio or 'ai' on openai to unrelated models", () => {
+      const models = [
+        makeModel({ id: "gpt-6.2-sol", name: "GPT 6.2 Sol", provider: "proxy:ingrazzio" }),
+        makeModel({ id: "gpt-6.2-sol", name: "GPT 6.2 Sol", provider: "openai" }),
+      ];
+
+      expect(typeof resolveModel("pro", makeRegistry(models), "proxy:ingrazzio")).toBe("string");
+      expect(typeof resolveModel("proxy:ingrazzio/pro", makeRegistry(models), "proxy:ingrazzio")).toBe("string");
+      expect(typeof resolveModel("openai/ai", makeRegistry(models), "openai")).toBe("string");
+
+      const withProModel = [
+        ...models,
+        makeModel({ id: "gemini-3.1-pro-preview", name: "Gemini 3.1 Pro", provider: "proxy:ingrazzio" }),
+      ];
+      expect(resolveModel("pro", makeRegistry(withProModel), "proxy:ingrazzio")).toEqual(withProModel[2]);
+      expect(resolveModel("proxy:ingrazzio/pro", makeRegistry(withProModel), "proxy:ingrazzio")).toEqual(
+        withProModel[2],
+      );
+    });
+
+    it("excludes pi-virtual models from fuzzy matches", () => {
+      const models = [
+        makeModel({
+          id: "claude-opus-5-5-eco",
+          name: "Claude Opus 5.5 (Eco)",
+          provider: "jetbrains-ai",
+          api: "pi-virtual",
+        }),
+        makeModel({
+          id: "claude-opus-5-5",
+          name: "Claude Opus 5.5",
+          provider: "jetbrains-ai",
+        }),
+      ];
+
+      expect(resolveModel("opus", makeRegistry(models), "jetbrains-ai")).toEqual(models[1]);
+      expect(typeof resolveModel("eco", makeRegistry(models), "jetbrains-ai")).toBe("string");
     });
   });
 
