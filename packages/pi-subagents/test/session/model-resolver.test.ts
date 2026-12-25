@@ -350,6 +350,33 @@ describe("resolveModel", () => {
       const result = resolveModel("sonnet", makeRegistry(models), "proxy");
       expect(result).toEqual(models[2]);
     });
+
+    it("combines strict explicit provider scoping, version recency (#1215), and parent provider preference (#1214)", () => {
+      const models = [
+        makeModel({ id: "claude-sonnet-4", name: "Claude Sonnet 4", provider: "anthropic" }),
+        makeModel({ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "anthropic" }),
+        makeModel({ id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", provider: "proxy" }),
+        makeModel({
+          id: "anthropic/claude-opus-4-6",
+          name: "Anthropic: Claude Opus 4.6",
+          provider: "openrouter",
+        }),
+      ];
+      const registry = makeRegistry(models);
+
+      // Explicit available provider overrides preferredProvider and picks newest version within it.
+      expect(resolveModel("anthropic/sonnet", registry, "proxy")).toEqual(models[1]);
+
+      // Explicit available provider never leaks across providers even when preferredProvider has a match.
+      const missing = resolveModel("anthropic/opus-4-6", registry, "openrouter");
+      expect(typeof missing).toBe("string");
+      expect(missing).toContain('Model not found: "anthropic/opus-4-6"');
+
+      // Malformed slash still fails even with preferredProvider set.
+      const malformed = resolveModel("anthropic/", registry, "anthropic");
+      expect(typeof malformed).toBe("string");
+      expect(malformed).toContain('Model not found: "anthropic/"');
+    });
   });
 });
 

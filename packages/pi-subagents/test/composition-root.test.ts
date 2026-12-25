@@ -907,3 +907,59 @@ describe("composition root: --no-session temp session dir cleanup", () => {
     expect(existsSync(tempRoot)).toBe(false);
   });
 });
+
+describe("composition root: cross-fix session cwd reload with malformed frontmatter and case-insensitive override", () => {
+  let hostDir: string;
+  let projectDir: string;
+
+  beforeEach(() => {
+    hostDir = mkdtempSync(join(tmpdir(), "pi-stack-host-"));
+    projectDir = mkdtempSync(join(tmpdir(), "pi-stack-project-"));
+    mkdirSync(join(projectDir, ".pi", "agents"), { recursive: true });
+    vi.spyOn(process, "cwd").mockReturnValue(hostDir);
+  });
+
+  afterEach(() => {
+    vi.mocked(process.cwd).mockRestore();
+    rmSync(hostDir, { recursive: true, force: true });
+    rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  it("notifies for broken YAML and unclosed frontmatter in ctx.cwd while replacing Explore case-insensitively without duplicates", async () => {
+    const badYamlPath = join(projectDir, ".pi", "agents", "bad-yaml.md");
+    const unclosedPath = join(projectDir, ".pi", "agents", "unclosed.md");
+    writeFileSync(badYamlPath, "---\ndescription: a: b: c\n---\n\nBroken.");
+    writeFileSync(unclosedPath, "---\ndescription: Missing close\ntools: read\n\nPrompt.");
+    writeFileSync(
+      join(projectDir, ".pi", "agents", "explore.md"),
+      "---\ndescription: Project lowercase explore\ntools: read, grep\n---\n\nExplore carefully.",
+    );
+
+    const { pi, tools, fire } = makePi();
+    subagentsExtension(pi);
+
+    const notify = vi.fn();
+    const ui = { ...makeRecordingUI(), notify };
+    const ctx = makeSessionStartCtx(makeParentRegistry().registry, ui, true);
+    ctx.cwd = projectDir;
+
+    await fire("session_start", {}, ctx);
+
+    // Both malformed files from ctx.cwd were skipped and reported once.
+    expect(notify).toHaveBeenCalledTimes(2);
+    const messages = notify.mock.calls.map((call: unknown[]) => call[0] as string);
+    expect(messages).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(badYamlPath),
+        `Skipped custom agent ${unclosedPath}: the frontmatter opened with '---' has no closing '---'`,
+      ]),
+    );
+
+    // The re-registered subagent tool replaced bundled Explore with lowercase explore with no duplicate.
+    const description: string = tools.get("subagent").description;
+    expect(description).toContain("- explore: Project lowercase explore");
+    expect(description).not.toContain("- Explore:");
+
+    await fire("session_shutdown", {}, {});
+  });
+});
