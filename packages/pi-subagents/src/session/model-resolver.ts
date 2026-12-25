@@ -65,25 +65,49 @@ export function resolveModel(
   const all = registry.getAvailable?.() ?? registry.getAll();
   const availableSet = new Set(all.map(m => `${m.provider}/${m.id}`.toLowerCase()));
 
-  // 1. Exact match: "provider/modelId" — only if available (has auth)
+  // 1. Exact match & strict provider scoping for "provider/modelId" queries
   const slashIdx = input.indexOf("/");
   if (slashIdx !== -1) {
-    const provider = input.slice(0, slashIdx);
-    const modelId = input.slice(slashIdx + 1);
-    if (availableSet.has(input.toLowerCase())) {
+    const provider = input.slice(0, slashIdx).trim();
+    const modelId = input.slice(slashIdx + 1).trim();
+    if (!provider || !modelId) return formatModelNotFound(input, all);
+
+    if (availableSet.has(`${provider}/${modelId}`.toLowerCase())) {
       const found = registry.find(provider, modelId);
       if (found) return found;
+    }
+
+    const providerModels = filterByProvider(all, provider);
+    if (providerModels.length > 0) {
+      return (
+        resolveFuzzyMatch(providerModels, modelId.toLowerCase(), registry) ??
+        formatModelNotFound(input, all)
+      );
     }
   }
 
   // 2. Fuzzy match against available models
-  const bestMatch = findBestFuzzyMatch(all, input.toLowerCase());
-  if (bestMatch) {
-    const found = registry.find(bestMatch.provider, bestMatch.id);
-    if (found) return found;
-  }
+  return (
+    resolveFuzzyMatch(all, input.toLowerCase(), registry) ??
+    formatModelNotFound(input, all)
+  );
+}
 
-  // 3. No match — list available models
+function filterByProvider(models: Model<any>[], provider: string): Model<any>[] {
+  const providerLower = provider.toLowerCase();
+  return models.filter(m => m.provider.toLowerCase() === providerLower);
+}
+
+function resolveFuzzyMatch(
+  candidates: Model<any>[],
+  query: string,
+  registry: ModelRegistry,
+): Model<any> | undefined {
+  const bestMatch = findBestFuzzyMatch(candidates, query);
+  return bestMatch ? registry.find(bestMatch.provider, bestMatch.id) : undefined;
+}
+
+function formatModelNotFound(input: string, all: Model<any>[]): string {
   const modelList = all
     .map(m => `  ${m.provider}/${m.id}`)
     .sort()
