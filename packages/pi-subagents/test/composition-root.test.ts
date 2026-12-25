@@ -63,6 +63,7 @@ import subagentsExtension from "#src/index";
 import { createSubagentSession } from "#src/lifecycle/create-subagent-session";
 import { getSubagentsService } from "#src/service/service";
 import { createSettingsDirs, type SettingsDirs } from "#test/helpers/tmp-settings-dirs";
+import { makeModel } from "./helpers/make-model";
 import { createMockSession, createSubagentSessionStub, toSubagentSession } from "./helpers/mock-session";
 
 function makePi() {
@@ -122,6 +123,46 @@ function makeParentRegistry() {
 /** A UI context that records what the widget registers on it. */
 function makeRecordingUI() {
   return { setStatus: vi.fn(), setWidget: vi.fn() };
+}
+
+/**
+ * Isolated temp-directory + `process.cwd()` spy harness for composition-root tests.
+ * Optionally isolates `HOME` and `PI_CODING_AGENT_DIR` so host `~/.pi/agent/`
+ * never leaks into tests, and cleans up everything in `dispose()`.
+ */
+function createTempCwdHarness(
+  prefix: string,
+  options?: { isolateEnv?: boolean; agentDir?: string; extraDirs?: string[] },
+) {
+  const cwd = mkdtempSync(join(tmpdir(), prefix));
+  const extraDirs = (options?.extraDirs ?? []).map((p) => mkdtempSync(join(tmpdir(), p)));
+  const originalHome = process.env.HOME;
+  const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+  if (options?.isolateEnv) {
+    process.env.HOME = cwd;
+    if (options.agentDir !== undefined) process.env.PI_CODING_AGENT_DIR = options.agentDir;
+    else delete process.env.PI_CODING_AGENT_DIR;
+  } else if (options?.agentDir !== undefined) {
+    process.env.PI_CODING_AGENT_DIR = options.agentDir;
+  }
+  const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(cwd);
+  return {
+    cwd,
+    extraDirs,
+    dispose() {
+      cwdSpy.mockRestore();
+      if (options?.isolateEnv) {
+        if (originalHome == null) delete process.env.HOME;
+        else process.env.HOME = originalHome;
+      }
+      if (options?.isolateEnv || options?.agentDir !== undefined) {
+        if (originalAgentDir == null) delete process.env.PI_CODING_AGENT_DIR;
+        else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+      }
+      rmSync(cwd, { recursive: true, force: true });
+      for (const dir of extraDirs) rmSync(dir, { recursive: true, force: true });
+    },
+  };
 }
 
 /** The session context Pi hands a `session_start` handler. */
@@ -416,22 +457,19 @@ describe("composition root: prompt-inheritance wiring", () => {
   });
 
   describe("the session factory's inheritance resolver", () => {
-    let projectDir: string;
+    let harness: ReturnType<typeof createTempCwdHarness>;
 
     beforeEach(() => {
-      projectDir = mkdtempSync(join(tmpdir(), "pi-root-inherit-"));
-      mkdirSync(join(projectDir, ".pi"), { recursive: true });
+      harness = createTempCwdHarness("pi-root-inherit-");
+      mkdirSync(join(harness.cwd, ".pi"), { recursive: true });
       writeFileSync(
-        join(projectDir, ".pi", "subagents.json"),
+        join(harness.cwd, ".pi", "subagents.json"),
         JSON.stringify({ promptInheritance: { "claude-bridge": "portable" } }),
       );
-      // The root reads settings from process.cwd(), so point it at the fixture.
-      vi.spyOn(process, "cwd").mockReturnValue(projectDir);
     });
 
     afterEach(() => {
-      vi.mocked(process.cwd).mockRestore();
-      rmSync(projectDir, { recursive: true, force: true });
+      harness.dispose();
     });
 
     it("answers portable for a provider the operator configured", async () => {
@@ -598,27 +636,23 @@ describe("composition root: child project trust", () => {
   });
 
   describe("under excludedExtensionPackages", () => {
+    let harness: ReturnType<typeof createTempCwdHarness>;
     let settingsDir: string;
-    let originalAgentDir: string | undefined;
 
     beforeEach(() => {
-      settingsDir = mkdtempSync(join(tmpdir(), "pi-root-trust-"));
+      // Untrusted sessions ignore project `.pi/subagents.json`, so configure
+      // excludedExtensionPackages in the user's global agent dir.
+      harness = createTempCwdHarness("pi-root-trust-", { isolateEnv: true });
+      settingsDir = harness.cwd;
+      process.env.PI_CODING_AGENT_DIR = settingsDir;
       writeFileSync(
         join(settingsDir, "subagents.json"),
         JSON.stringify({ excludedExtensionPackages: ["npm:excluded-pkg"] }),
       );
-      // Untrusted sessions ignore project `.pi/subagents.json`, so configure
-      // excludedExtensionPackages in the user's global agent dir.
-      originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-      process.env.PI_CODING_AGENT_DIR = settingsDir;
-      vi.spyOn(process, "cwd").mockReturnValue(settingsDir);
     });
 
     afterEach(() => {
-      vi.mocked(process.cwd).mockRestore();
-      if (originalAgentDir == null) delete process.env.PI_CODING_AGENT_DIR;
-      else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
-      rmSync(settingsDir, { recursive: true, force: true });
+      harness.dispose();
     });
 
     it("keeps the session's untrusted decision in the loader's filtered view", async () => {
@@ -676,12 +710,17 @@ describe("composition root: shutdown notice", () => {
 });
 
 describe("composition root: session cwd sync", () => {
+  let harness: ReturnType<typeof createTempCwdHarness>;
   let hostDir: string;
   let projectDir: string;
 
   beforeEach(() => {
-    hostDir = mkdtempSync(join(tmpdir(), "pi-root-host-"));
-    projectDir = mkdtempSync(join(tmpdir(), "pi-root-project-"));
+    harness = createTempCwdHarness("pi-root-host-", {
+      isolateEnv: true,
+      extraDirs: ["pi-root-project-"],
+    });
+    hostDir = harness.cwd;
+    projectDir = harness.extraDirs[0];
     mkdirSync(join(projectDir, ".pi", "agents"), { recursive: true });
     writeFileSync(
       join(projectDir, ".pi", "subagents.json"),
@@ -691,13 +730,10 @@ describe("composition root: session cwd sync", () => {
       join(projectDir, ".pi", "agents", "session-cwd-fixture-agent.md"),
       "---\nname: session-cwd-fixture-agent\ndescription: Fixture agent in projectDir\n---\nReview the diff.\n",
     );
-    vi.spyOn(process, "cwd").mockReturnValue(hostDir);
   });
 
   afterEach(() => {
-    vi.mocked(process.cwd).mockRestore();
-    rmSync(hostDir, { recursive: true, force: true });
-    rmSync(projectDir, { recursive: true, force: true });
+    harness.dispose();
   });
 
   it("reloads settings, custom agents, and the subagent tool when session_start provides a different ctx.cwd", async () => {
@@ -825,27 +861,17 @@ describe("composition root: session cwd sync", () => {
 });
 
 describe("composition root: malformed custom agent warnings (#1191)", () => {
+  let harness: ReturnType<typeof createTempCwdHarness>;
   let projectDir: string;
-  let originalHome: string | undefined;
-  let originalAgentDir: string | undefined;
 
   beforeEach(() => {
-    projectDir = mkdtempSync(join(tmpdir(), "pi-root-yaml-"));
+    harness = createTempCwdHarness("pi-root-yaml-", { isolateEnv: true });
+    projectDir = harness.cwd;
     mkdirSync(join(projectDir, ".pi", "agents"), { recursive: true });
-    originalHome = process.env.HOME;
-    originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-    process.env.HOME = projectDir;
-    delete process.env.PI_CODING_AGENT_DIR;
-    vi.spyOn(process, "cwd").mockReturnValue(projectDir);
   });
 
   afterEach(() => {
-    vi.mocked(process.cwd).mockRestore();
-    if (originalHome == null) delete process.env.HOME;
-    else process.env.HOME = originalHome;
-    if (originalAgentDir == null) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
-    rmSync(projectDir, { recursive: true, force: true });
+    harness.dispose();
   });
 
   it("notifies once on session_start, deduplicates repeated tool reloads, and re-notifies if fixed then re-broken", async () => {
@@ -1063,5 +1089,213 @@ describe("composition root: --no-session temp session dir cleanup", () => {
     } finally {
       if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
     }
+  });
+});
+
+describe("composition root: combined Jan 15 stack integration", () => {
+  let harness: ReturnType<typeof createTempCwdHarness>;
+  let projectDir: string;
+
+  beforeEach(() => {
+    harness = createTempCwdHarness("pi-stack-host-", {
+      isolateEnv: true,
+      extraDirs: ["pi-stack-project-"],
+    });
+    projectDir = harness.extraDirs[0];
+    mkdirSync(join(projectDir, ".pi", "agents"), { recursive: true });
+  });
+
+  afterEach(() => {
+    harness.dispose();
+  });
+
+  it("combines ctx.cwd sync (#1224), YAML/unclosed frontmatter warnings (#1191/#1196), case-override (#07), and --no-session active-run shutdown", async () => {
+    const badYamlPath = join(projectDir, ".pi", "agents", "bad-yaml.md");
+    const unclosedPath = join(projectDir, ".pi", "agents", "unclosed.md");
+    writeFileSync(badYamlPath, "---\ndescription: a: b: c\n---\n\nBroken YAML.");
+    writeFileSync(unclosedPath, "---\ndescription: Unclosed\ntools: read\n\nPrompt.");
+    writeFileSync(
+      join(projectDir, ".pi", "agents", "explore.md"),
+      "---\ndescription: Project Lowercase Explore\ntools: read\n---\n\nProject explore.",
+    );
+
+    vi.mocked(createSubagentSession).mockClear();
+    let childSessionDir: string | undefined;
+    let transcriptDuringRunFinish: boolean | undefined;
+    let outputFileDuringRunFinish: string | undefined;
+    const turnGate = Promise.withResolvers<{ responseText: string; turnBudget: undefined }>();
+
+    vi.mocked(createSubagentSession).mockImplementation(async (params, deps) => {
+      childSessionDir = deps.io.deriveSessionDir(params.parentSession?.parentSessionFile, projectDir);
+      mkdirSync(childSessionDir, { recursive: true });
+      const transcript = join(childSessionDir, "child.jsonl");
+      writeFileSync(transcript, '{"type":"session"}\n');
+
+      const stub = createSubagentSessionStub(createMockSession(), transcript);
+      stub.runTurnLoop.mockImplementation((_prompt, opts) => {
+        opts?.signal?.addEventListener("abort", () => {
+          setTimeout(() => turnGate.resolve({ responseText: "aborted", turnBudget: undefined }), 10);
+        });
+        return turnGate.promise as any;
+      });
+      return toSubagentSession(stub);
+    });
+
+    let tempRoot: string | undefined;
+    try {
+      const { pi, tools, fire } = makePi();
+      subagentsExtension(pi);
+      const service = getSubagentsService()!;
+
+      pi.events.emit.mockImplementation((channel: string, data: { id?: string }) => {
+        if ((channel === "subagents:failed" || channel === "subagents:completed") && data.id) {
+          const rec = service.getRecord(data.id);
+          outputFileDuringRunFinish = rec?.outputFile;
+          transcriptDuringRunFinish = rec?.outputFile ? existsSync(rec.outputFile) : false;
+        }
+      });
+
+      const notify = vi.fn();
+      const ui = { ...makeRecordingUI(), notify };
+      const ctx = makeSessionStartCtx(makeParentRegistry().registry, ui, true);
+      ctx.cwd = projectDir;
+      ctx.sessionManager.getSessionFile = vi.fn(() => undefined);
+      await fire("session_start", {}, ctx);
+
+      // Both #1191 and #1196 warnings surfaced as single-line toasts; #07 replaced Explore in place.
+      expect(notify).toHaveBeenCalledTimes(2);
+      const messages = notify.mock.calls.map((call) => String(call[0]));
+      expect(messages.some((m) => m.includes(badYamlPath) && !m.includes("\n"))).toBe(true);
+      expect(messages.some((m) => m.includes(unclosedPath))).toBe(true);
+      expect(tools.get("subagent").description).toContain("Project Lowercase Explore");
+      expect(tools.get("subagent").description).not.toContain("Available types: general-purpose, Explore");
+
+      // Spawn active background child on overridden lowercase "explore" in --no-session mode.
+      await tools.get("subagent").execute(
+        "tc-stack",
+        { prompt: "scan", description: "child", subagent_type: "Explore", run_in_background: true },
+        undefined,
+        undefined,
+        ctx,
+      );
+
+      await vi.waitFor(() => {
+        expect(childSessionDir).toBeDefined();
+      });
+      tempRoot = dirname(childSessionDir!);
+      const [spawnParams] = vi.mocked(createSubagentSession).mock.calls[0];
+      expect(spawnParams.type).toBe("explore");
+
+      // Shutdown while active: aborted run settles while record & transcript still exist, then tempRoot is removed.
+      await fire("session_shutdown", { type: "session_shutdown", reason: "quit" }, {});
+      expect(outputFileDuringRunFinish).toBe(join(childSessionDir!, "child.jsonl"));
+      expect(transcriptDuringRunFinish).toBe(true);
+      expect(existsSync(tempRoot)).toBe(false);
+    } finally {
+      if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("suppresses untrusted project agents and warnings when ctx.isProjectTrusted() is false", async () => {
+    writeFileSync(join(projectDir, ".pi", "agents", "unclosed.md"), "---\ndescription: Broken\n\nPrompt.");
+
+    const { pi, fire } = makePi();
+    subagentsExtension(pi);
+
+    const notify = vi.fn();
+    const ui = { ...makeRecordingUI(), notify };
+    const ctx = makeSessionStartCtx(makeParentRegistry().registry, ui, true);
+    ctx.cwd = projectDir;
+    ctx.isProjectTrusted = () => false;
+    await fire("session_start", {}, ctx);
+
+    expect(notify).not.toHaveBeenCalled();
+    await fire("session_shutdown", {}, {});
+  });
+
+  it("enforces #1214 + strict-provider model rules (proxy:ingrazzio/pro, pi-virtual, blank input, unavailable provider)", async () => {
+    const parentModel = makeModel({ id: "gpt-6.2-sol", name: "GPT 6.2 Sol", provider: "proxy:ingrazzio" });
+    const models = [
+      parentModel,
+      makeModel({
+        id: "claude-opus-5-5-eco",
+        name: "Claude Opus 5.5 (Eco)",
+        provider: "proxy:ingrazzio",
+        api: "pi-virtual",
+      }),
+      makeModel({
+        id: "anthropic/claude-sonnet-4-6",
+        name: "Anthropic: Claude Sonnet 4.6",
+        provider: "openrouter",
+      }),
+    ];
+    const modelRegistry = {
+      find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
+      getAll: () => models,
+      getAvailable: () => models,
+    };
+
+    vi.mocked(createSubagentSession).mockClear();
+    vi.mocked(createSubagentSession).mockResolvedValue(
+      toSubagentSession(createSubagentSessionStub(createMockSession(), "/sessions/child.jsonl")),
+    );
+
+    const { pi, tools, fire } = makePi();
+    subagentsExtension(pi);
+
+    const ctx = makeSessionStartCtx(modelRegistry, makeRecordingUI(), false);
+    ctx.model = parentModel;
+    await fire("session_start", {}, ctx);
+
+    // proxy:ingrazzio/pro does not hijack to gpt-6.2-sol
+    const proRes = await tools.get("subagent").execute(
+      "tc-pro",
+      { prompt: "hi", description: "pro", subagent_type: "general-purpose", model: "proxy:ingrazzio/pro" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    expect(proRes.content[0].text).toContain('Model not found: "proxy:ingrazzio/pro"');
+
+    // pi-virtual model is excluded from fuzzy matching
+    const ecoRes = await tools.get("subagent").execute(
+      "tc-eco",
+      { prompt: "hi", description: "eco", subagent_type: "general-purpose", model: "eco" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    expect(ecoRes.content[0].text).toContain('Model not found: "eco"');
+
+    // Unavailable explicit anthropic/sonnet does not leak to openrouter
+    const leakRes = await tools.get("subagent").execute(
+      "tc-leak",
+      { prompt: "hi", description: "leak", subagent_type: "general-purpose", model: "anthropic/sonnet" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    expect(leakRes.content[0].text).toContain('Model not found: "anthropic/sonnet"');
+
+    // Blank model input trims to unset and inherits parentModel
+    await tools.get("subagent").execute(
+      "tc-blank",
+      {
+        prompt: "hi",
+        description: "blank",
+        subagent_type: "general-purpose",
+        model: "   ",
+        run_in_background: true,
+      },
+      undefined,
+      undefined,
+      ctx,
+    );
+    await vi.waitFor(() => {
+      expect(createSubagentSession).toHaveBeenCalledOnce();
+    });
+    expect(vi.mocked(createSubagentSession).mock.calls[0][0].model).toEqual(parentModel);
+
+    await fire("session_shutdown", {}, {});
   });
 });
