@@ -241,6 +241,62 @@ describe("resolveModel", () => {
       expect(result).toEqual(models[1]);
     });
   });
+
+  describe("version and recency preference (#1215)", () => {
+    it("selects newer versions over shorter legacy ids (sonnet 4-6 > 4-5 > 4)", () => {
+      const models = [
+        makeModel({ id: "claude-sonnet-4", name: "Claude Sonnet 4", provider: "anthropic" }),
+        makeModel({ id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", provider: "anthropic" }),
+        makeModel({ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "anthropic" }),
+      ];
+
+      expect(resolveModel("sonnet", makeRegistry(models))).toEqual(models[2]);
+      expect(resolveModel("sonnet", makeRegistry(models.slice(0, 2)))).toEqual(models[1]);
+    });
+
+    it("compares version segments numerically and across dotted and hyphenated forms", () => {
+      const models = [
+        makeModel({ id: "claude-sonnet-4.2", name: "Claude Sonnet 4.2", provider: "anthropic" }),
+        makeModel({ id: "claude-sonnet-4-10", name: "Claude Sonnet 4.10", provider: "anthropic" }),
+      ];
+
+      expect(resolveModel("sonnet", makeRegistry(models))).toEqual(models[1]);
+    });
+
+    it("prefers undated rolling alias over dated snapshot at the same version, and newer date over older date", () => {
+      const dated = [
+        makeModel({ id: "claude-sonnet-4-5-20250514", name: "Claude Sonnet 4.5", provider: "anthropic" }),
+        makeModel({ id: "claude-sonnet-4-5-20250929", name: "Claude Sonnet 4.5", provider: "anthropic" }),
+      ];
+      expect(resolveModel("sonnet", makeRegistry(dated))).toEqual(dated[1]);
+
+      const withRolling = [
+        ...dated,
+        makeModel({ id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", provider: "anthropic" }),
+      ];
+      expect(resolveModel("sonnet", makeRegistry(withRolling))).toEqual(withRolling[2]);
+    });
+
+    it("prefers shorter base id when versions are equal (e.g. gpt-5.4 over gpt-5.4-mini)", () => {
+      const models = [
+        makeModel({ id: "gpt-5.4-mini", name: "GPT-5.4 Mini", provider: "openai" }),
+        makeModel({ id: "gpt-5.4", name: "GPT-5.4", provider: "openai" }),
+      ];
+
+      expect(resolveModel("gpt-5", makeRegistry(models))).toEqual(models[1]);
+    });
+
+    it("combines parent provider preference (#1214) with newest version within that provider", () => {
+      const models = [
+        makeModel({ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "anthropic" }),
+        makeModel({ id: "claude-sonnet-4", name: "Claude Sonnet 4", provider: "proxy" }),
+        makeModel({ id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", provider: "proxy" }),
+      ];
+
+      const result = resolveModel("sonnet", makeRegistry(models), "proxy");
+      expect(result).toEqual(models[2]);
+    });
+  });
 });
 
 describe("resolveInvocationModel", () => {

@@ -121,36 +121,144 @@ function resolvePreferredProvider(
   return preferredProvider?.toLowerCase();
 }
 
+interface ParsedModelVersion {
+  version: number[];
+  date: number | undefined;
+}
+
+interface ScoredCandidate {
+  model: Model<any>;
+  tier: number;
+  parsed: ParsedModelVersion;
+  idLength: number;
+}
+
 /**
- * Score each candidate model — prefer exact id match > id contains > name
- * contains > provider+id contains — and return the best match at or above
- * the acceptance threshold (20), or undefined if nothing scores high enough.
+ * Score each candidate model by match tier (exact id > id/full substring > name
+ * substring > multi-part), breaking ties by parsed numeric version, date recency
+ * (preferring undated rolling aliases over dated snapshots at the same version,
+ * and dated entries over unversioned IDs), shorter base id, and registry order.
  */
 function findBestFuzzyMatch(all: Model<any>[], query: string): Model<any> | undefined {
-  let bestMatch: Model<any> | undefined;
-  let bestScore = 0;
+  let best: ScoredCandidate | undefined;
 
-  for (const m of all) {
-    const id = m.id.toLowerCase();
-    const name = m.name.toLowerCase();
-    const full = `${m.provider}/${m.id}`.toLowerCase();
+  for (const model of all) {
+    const tier = matchTier(model, query);
+    if (tier === 0) continue;
 
-    let score = 0;
-    if (id === query || full === query) {
-      score = 100; // exact
-    } else if (id.includes(query) || full.includes(query)) {
-      score = 60 + (query.length / id.length) * 30; // substring, prefer tighter matches
-    } else if (name.includes(query)) {
-      score = 40 + (query.length / name.length) * 20;
-    } else if (query.split(/[\s\-/]+/).every(part => id.includes(part) || name.includes(part) || m.provider.toLowerCase().includes(part))) {
-      score = 20; // all parts present somewhere
-    }
+    const candidate: ScoredCandidate = {
+      model,
+      tier,
+      parsed: parseModelVersion(model.id),
+      idLength: model.id.length,
+    };
 
-    if (score > bestScore) {
-      bestScore = score;
-      bestMatch = m;
+    if (!best || compareCandidates(candidate, best) > 0) {
+      best = candidate;
     }
   }
 
-  return bestScore >= 20 ? bestMatch : undefined;
+  return best?.model;
+}
+
+function matchTier(model: Model<any>, query: string): number {
+  const id = model.id.toLowerCase();
+  const name = model.name.toLowerCase();
+  const provider = model.provider.toLowerCase();
+  const full = `${provider}/${id}`;
+
+  if (id === query || full === query) return 4;
+  if (id.includes(query) || full.includes(query)) return 3;
+  if (name.includes(query)) return 2;
+  if (
+    query
+      .split(/[\s\-/]+/)
+      .every(part => id.includes(part) || name.includes(part) || provider.includes(part))
+  ) {
+    return 1;
+  }
+  return 0;
+}
+
+function compareCandidates(a: ScoredCandidate, b: ScoredCandidate): number {
+  if (a.tier !== b.tier) return a.tier - b.tier;
+
+  const recencyDiff = compareModelRecency(a.parsed, b.parsed);
+  if (recencyDiff !== 0) return recencyDiff;
+
+  // Prefer tighter base id (e.g. "gpt-5.4" over "gpt-5.4-mini") on version ties.
+  return b.idLength - a.idLength;
+}
+
+function compareModelRecency(a: ParsedModelVersion, b: ParsedModelVersion): number {
+  const versionDiff = compareVersions(a.version, b.version);
+  if (versionDiff !== 0) return versionDiff;
+
+  if (a.date !== undefined && b.date !== undefined) {
+    return a.date - b.date;
+  }
+
+  if (a.date !== b.date) {
+    const aIsDated = a.date !== undefined;
+    // At the same explicit version (e.g. claude-haiku-4-5 vs claude-haiku-4-5-20251001),
+    // prefer the undated rolling alias; for unversioned ids, prefer the dated entry.
+    if (a.version.length > 0) return aIsDated ? -1 : 1;
+    return aIsDated ? 1 : -1;
+  }
+
+  return 0;
+}
+
+function compareVersions(a: number[], b: number[]): number {
+  const aHas = a.length > 0;
+  const bHas = b.length > 0;
+  if (aHas !== bHas) return aHas ? 1 : -1;
+
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+const ISO_DATE_RE = /(?:^|[-_./])((?:19|20)\d{2})-(\d{2})-(\d{2})(?=$|[-_./:])/;
+const COMPACT_DATE_RE = /(?:^|[-_./])((?:19|20)\d{2})(\d{2})(\d{2})(?=$|[-_./:])/;
+const MONTH_YEAR_RE = /(?:^|[-_./])(0[1-9]|1[0-2])-((?:19|20)\d{2})(?=$|[-_./:])/;
+const VERSION_RE = /(?<!\d)\d+(?!\d|[bkm](?:$|[^a-z0-9]))(?:[.-]\d+(?!\d|[a-z]))*/;
+
+function parseModelVersion(modelId: string): ParsedModelVersion {
+  const lower = modelId.toLowerCase();
+  const bareId = lower.includes("/") ? lower.slice(lower.lastIndexOf("/") + 1) : lower;
+  const { date, stripped } = extractDate(bareId);
+
+  const versionMatch = VERSION_RE.exec(stripped);
+  const version = versionMatch ? versionMatch[0].split(/[.-]/).map(Number) : [];
+
+  return { version, date };
+}
+
+function extractDate(bareId: string): { date: number | undefined; stripped: string } {
+  const isoMatch = ISO_DATE_RE.exec(bareId);
+  if (isoMatch) {
+    return {
+      date: Number(`${isoMatch[1]}${isoMatch[2]}${isoMatch[3]}`),
+      stripped: bareId.replace(ISO_DATE_RE, ""),
+    };
+  }
+  const compactMatch = COMPACT_DATE_RE.exec(bareId);
+  if (compactMatch) {
+    return {
+      date: Number(`${compactMatch[1]}${compactMatch[2]}${compactMatch[3]}`),
+      stripped: bareId.replace(COMPACT_DATE_RE, ""),
+    };
+  }
+  const monthYearMatch = MONTH_YEAR_RE.exec(bareId);
+  if (monthYearMatch) {
+    return {
+      date: Number(`${monthYearMatch[2]}${monthYearMatch[1]}00`),
+      stripped: bareId.replace(MONTH_YEAR_RE, ""),
+    };
+  }
+  return { date: undefined, stripped: bareId };
 }
