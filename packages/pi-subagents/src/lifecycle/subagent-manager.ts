@@ -562,16 +562,44 @@ export class SubagentManager {
 
   /**
    * Tear down every record, resolving once each child's extensions have shut
-   * down. The registry is emptied before the teardowns are awaited, so nothing
-   * can reach a dying record; `allSettled` keeps one failing child from
-   * abandoning its siblings.
+   * down. Boundedly awaits settling of in-flight run promises (including runs
+   * just aborted by `abortAll()`) before emptying the registry so run-finished
+   * observers can still read `getRecord(id)?.outputFile` and transcripts before
+   * cleanup removes them; `allSettled` keeps one failing child from abandoning
+   * its siblings.
    */
-  async dispose(): Promise<void> {
+  async dispose(settleTimeoutMs: number = DISPOSE_SETTLE_TIMEOUT_MS): Promise<void> {
     clearInterval(this.sweepInterval);
     // Drop pending thunks
     this.limiter.clear();
-    const teardowns = [...this.agents.values()].map(record => record.disposeSession());
+    const records = [...this.agents.values()];
+    const inFlight = records
+      .filter(record => record.status === "stopped")
+      .map(record => record.promise)
+      .filter((p): p is Promise<void> => p != null);
+    if (inFlight.length > 0) {
+      await settleInFlightWithinBound(inFlight, settleTimeoutMs);
+    }
+    const teardowns = records.map(record => record.disposeSession());
     this.agents.clear();
     await Promise.allSettled(teardowns);
+  }
+}
+
+const DISPOSE_SETTLE_TIMEOUT_MS = 2_000;
+
+async function settleInFlightWithinBound(
+  promises: readonly Promise<void>[],
+  timeoutMs: number,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+    (timer as { unref?: () => void }).unref?.();
+  });
+  try {
+    await Promise.race([Promise.allSettled(promises), bound]);
+  } finally {
+    clearTimeout(timer);
   }
 }

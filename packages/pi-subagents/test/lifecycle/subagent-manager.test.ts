@@ -608,6 +608,36 @@ describe("SubagentManager", () => {
         expect(manager.getRecord(finished)!.status).toBe("completed");
         expect(manager.abortAll().map((a) => a.id)).toEqual([running]);
       });
+
+      it("dispose() awaits settling of aborted runs before clearing this.agents so onRunFinished can read outputFile", async () => {
+        const turnGate = Promise.withResolvers<TurnLoopResult>();
+        let observedOutputFile: string | undefined;
+        const stub = createSubagentSessionStub(createMockSession(), "/tmp/ephemeral/tasks/child.jsonl");
+        stub.runTurnLoop.mockImplementation((_prompt, opts) => {
+          opts?.signal?.addEventListener("abort", () => {
+            setTimeout(() => turnGate.resolve(turnLoopResult({ responseText: "aborted" })), 15);
+          });
+          return turnGate.promise;
+        });
+
+        ({ manager } = createManager({
+          createSubagentSession: vi.fn(async () => toSubagentSession(stub)),
+          observer: {
+            onSubagentRunFinished: (record) => {
+              observedOutputFile = manager.getRecord(record.id)?.outputFile;
+            },
+          },
+        }));
+
+        const id = spawnBg(manager, "active-at-shutdown");
+        await vi.waitFor(() => expect(stub.runTurnLoop).toHaveBeenCalledOnce());
+
+        manager.abortAll();
+        await manager.dispose();
+
+        expect(observedOutputFile).toBe("/tmp/ephemeral/tasks/child.jsonl");
+        expect(manager.getRecord(id)).toBeUndefined();
+      });
     });
 
     describe("a background resume", () => {

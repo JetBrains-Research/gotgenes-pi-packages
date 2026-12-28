@@ -6,9 +6,9 @@
  * `test/session/provider-inheritance.test.ts`, but those tests pass whether or
  * not the root calls it — only this file fails if the wiring is removed.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const sdk = vi.hoisted(() => {
@@ -964,5 +964,104 @@ describe("composition root: malformed custom agent warnings (#1191)", () => {
     );
 
     await fire("session_shutdown", {}, {});
+  });
+});
+
+describe("composition root: --no-session temp session dir cleanup", () => {
+  it("keeps child transcripts readable during the session and deletes the temp root only after manager.dispose() finishes", async () => {
+    vi.mocked(createSubagentSession).mockClear();
+    let childSessionDir: string | undefined;
+    let dirExistedDuringDispose: boolean | undefined;
+
+    vi.mocked(createSubagentSession).mockImplementation(async (params, deps) => {
+      childSessionDir = deps.io.deriveSessionDir(params.parentSession?.parentSessionFile, "/tmp/project");
+      mkdirSync(childSessionDir, { recursive: true });
+      const transcript = join(childSessionDir, "child.jsonl");
+      writeFileSync(transcript, '{"type":"session"}\n');
+
+      const stub = createSubagentSessionStub(createMockSession(), transcript);
+      stub.dispose.mockImplementation(async () => {
+        await Promise.resolve();
+        dirExistedDuringDispose = existsSync(transcript);
+      });
+      return toSubagentSession(stub);
+    });
+
+    let tempRoot: string | undefined;
+    try {
+      const { pi, tools, fire } = makePi();
+      subagentsExtension(pi);
+
+      const ctx = makeSessionStartCtx(makeParentRegistry().registry, makeRecordingUI());
+      ctx.sessionManager.getSessionFile = vi.fn(() => undefined);
+      await fire("session_start", {}, ctx);
+
+      await tools.get("subagent").execute(
+        "tc-1",
+        { prompt: "hi", description: "child", subagent_type: "general-purpose", run_in_background: true },
+        undefined,
+        undefined,
+      );
+
+      await vi.waitFor(() => {
+        expect(childSessionDir).toBeDefined();
+      });
+      tempRoot = dirname(childSessionDir!);
+      expect(existsSync(join(childSessionDir!, "child.jsonl"))).toBe(true);
+
+      await fire("session_shutdown", {}, {});
+
+      expect(dirExistedDuringDispose).toBe(true);
+      expect(existsSync(tempRoot)).toBe(false);
+    } finally {
+      if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves --no-session transcripts on reload and deletes them on final shutdown", async () => {
+    vi.mocked(createSubagentSession).mockClear();
+    let childSessionDir: string | undefined;
+
+    vi.mocked(createSubagentSession).mockImplementation(async (params, deps) => {
+      childSessionDir = deps.io.deriveSessionDir(params.parentSession?.parentSessionFile, "/tmp/project");
+      mkdirSync(childSessionDir, { recursive: true });
+      const transcript = join(childSessionDir, "child.jsonl");
+      writeFileSync(transcript, '{"type":"session"}\n');
+      return toSubagentSession(createSubagentSessionStub(createMockSession(), transcript));
+    });
+
+    let tempRoot: string | undefined;
+    try {
+      const first = makePi();
+      subagentsExtension(first.pi);
+
+      const ctx = makeSessionStartCtx(makeParentRegistry().registry, makeRecordingUI());
+      ctx.sessionManager.getSessionFile = vi.fn(() => undefined);
+      await first.fire("session_start", {}, ctx);
+
+      await first.tools.get("subagent").execute(
+        "tc-1",
+        { prompt: "hi", description: "child", subagent_type: "general-purpose", run_in_background: true },
+        undefined,
+        undefined,
+      );
+
+      await vi.waitFor(() => {
+        expect(childSessionDir).toBeDefined();
+      });
+      tempRoot = dirname(childSessionDir!);
+      const transcript = join(childSessionDir!, "child.jsonl");
+
+      await first.fire("session_shutdown", { type: "session_shutdown", reason: "reload" }, {});
+      expect(existsSync(transcript)).toBe(true);
+
+      // Reloaded extension instance cleans up preserved roots on final shutdown.
+      const reloaded = makePi();
+      subagentsExtension(reloaded.pi);
+      await reloaded.fire("session_shutdown", { type: "session_shutdown", reason: "quit" }, {});
+      expect(existsSync(tempRoot)).toBe(false);
+    } finally {
+      if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 });
