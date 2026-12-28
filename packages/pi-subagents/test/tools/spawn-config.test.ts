@@ -44,6 +44,34 @@ describe("resolveSpawnConfig — type resolution", () => {
     expect(result.identity.fellBack).toBe(true);
   });
 
+  it("uses canonical General-Purpose casing on unknown-type fallback when overridden with different casing", () => {
+    const overriddenRegistry = new AgentTypeRegistry(
+      () =>
+        new Map([
+          [
+            "General-Purpose",
+            {
+              name: "General-Purpose",
+              description: "Custom GP",
+              toolNames: ["read"],
+              systemPrompt: "",
+              promptMode: "append",
+            },
+          ],
+        ]),
+    );
+    const result = resolveSpawnConfig(
+      { subagent_type: "unknown-type", prompt: "test", description: "d" },
+      overriddenRegistry,
+      makeModelInfo(),
+      defaultSettings,
+    );
+    expect("error" in result && result.error).toBeFalsy();
+    if ("error" in result) return;
+    expect(result.identity.subagentType).toBe("General-Purpose");
+    expect(result.identity.fellBack).toBe(true);
+  });
+
   it("sets displayName from registry", () => {
     const result = resolveSpawnConfig(
       { subagent_type: "Explore", prompt: "test", description: "d" },

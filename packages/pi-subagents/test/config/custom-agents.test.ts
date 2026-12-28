@@ -8,16 +8,21 @@ import { loadCustomAgents } from "#src/config/custom-agents";
 describe("loadCustomAgents", () => {
   let tmpDir: string;
   let originalHome: string | undefined;
+  let originalAgentDir: string | undefined;
 
   beforeEach(() => {
     tmpDir = mkdtempSync(join(tmpdir(), "pi-test-"));
     originalHome = process.env.HOME;
+    originalAgentDir = process.env.PI_CODING_AGENT_DIR;
     process.env.HOME = tmpDir;
+    delete process.env.PI_CODING_AGENT_DIR;
   });
 
   afterEach(() => {
     if (originalHome == null) delete process.env.HOME;
     else process.env.HOME = originalHome;
+    if (originalAgentDir == null) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -445,5 +450,31 @@ Agent prompt.`);
       else process.env.PI_CODING_AGENT_DIR = originalEnv;
       rmSync(altAgentDir, { recursive: true, force: true });
     }
+  });
+
+  it("overrides global agents case-insensitively with project casing winning and no duplicates", () => {
+    const globalDir = join(tmpDir, ".pi", "agent", "agents");
+    mkdirSync(globalDir, { recursive: true });
+    writeFileSync(
+      join(globalDir, "Auditor.md"),
+      "---\ndescription: Global Auditor\n---\n\nGlobal prompt.",
+    );
+    writeAgent("auditor", "---\ndescription: Project Auditor\n---\n\nProject prompt.");
+
+    const result = loadCustomAgents(tmpDir);
+
+    expect([...result.keys()]).toEqual(["auditor"]);
+    expect(result.get("auditor")!.description).toBe("Project Auditor");
+    expect(result.get("auditor")!.source).toBe("project");
+  });
+
+  it("discovers agents in deterministic UTF-16 code-point order", () => {
+    writeAgent("zeta", "---\ndescription: Zeta\n---\n\nZeta.");
+    writeAgent("Beta", "---\ndescription: Beta\n---\n\nBeta.");
+    writeAgent("alpha", "---\ndescription: Alpha\n---\n\nAlpha.");
+
+    const result = loadCustomAgents(tmpDir);
+
+    expect([...result.keys()]).toEqual(["Beta", "alpha", "zeta"]);
   });
 });

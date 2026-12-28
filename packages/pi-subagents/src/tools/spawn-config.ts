@@ -93,7 +93,7 @@ export function resolveSpawnConfig(
 
   // A disabled type is rejected by SubagentManager.resolveSpawn, the choke point
   // every front door shares.
-  const subagentType = resolved ?? "general-purpose";
+  const subagentType = resolved ?? registry.resolveType("general-purpose") ?? "general-purpose";
   const fellBack = resolved === undefined;
 
   const displayName = getDisplayName(subagentType, registry);
