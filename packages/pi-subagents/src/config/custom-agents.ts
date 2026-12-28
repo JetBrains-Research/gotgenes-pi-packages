@@ -97,10 +97,13 @@ function buildAgentConfig(
 }
 
 const MAX_WARNING_REASON_LENGTH = 160;
+const OPENING_FRONTMATTER_FENCE = /^---[ \t]*(?:\n|$)/;
+const CLOSING_FRONTMATTER_FENCE = /\n---[ \t]*(?:\n|$)/;
 
 /**
- * Parse an agent markdown file's frontmatter, skipping malformed YAML instead of
- * aborting discovery for sibling agents.
+ * Parse an agent markdown file's frontmatter, skipping unclosed or malformed
+ * YAML instead of aborting discovery for sibling agents or silently exposing
+ * raw frontmatter as the system prompt.
  */
 function parseAgentFrontmatter(
   content: string,
@@ -111,6 +114,11 @@ function parseAgentFrontmatter(
     debugLog(`parseFrontmatter ${filePath}`, detail);
     onWarning?.({ filePath, reason });
   };
+
+  if (hasUnclosedFrontmatter(content)) {
+    reportFailure("the frontmatter opened with '---' has no closing '---'");
+    return undefined;
+  }
 
   let parsed: { frontmatter: unknown; body: string };
   try {
@@ -127,6 +135,17 @@ function parseAgentFrontmatter(
   }
 
   return { frontmatter: parsed.frontmatter, body: parsed.body };
+}
+
+/**
+ * Detect files that start with a line-level `---` frontmatter opener but lack
+ * a matching line-level closing `---` fence. Normalizes UTF-8 BOM and CRLF/CR
+ * to match Pi's `parseFrontmatter`.
+ */
+function hasUnclosedFrontmatter(content: string): boolean {
+  const normalized = content.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (!OPENING_FRONTMATTER_FENCE.test(normalized)) return false;
+  return !CLOSING_FRONTMATTER_FENCE.test(normalized);
 }
 
 /**

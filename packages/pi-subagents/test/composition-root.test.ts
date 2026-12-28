@@ -944,4 +944,25 @@ describe("composition root: malformed custom agent warnings (#1191)", () => {
 
     await fire("session_shutdown", {}, {});
   });
+
+  it("surfaces unclosed frontmatter warnings via the shared notifier (#1196)", async () => {
+    const unclosedPath = join(projectDir, ".pi", "agents", "unclosed.md");
+    writeFileSync(unclosedPath, "---\ndescription: Missing close\ntools: read\n\nPrompt.");
+
+    const { pi, fire } = makePi();
+    subagentsExtension(pi);
+
+    const notify = vi.fn();
+    const ui = { ...makeRecordingUI(), notify };
+    const ctx = makeSessionStartCtx(makeParentRegistry().registry, ui, true);
+    await fire("session_start", {}, ctx);
+
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(
+      `Skipped custom agent ${unclosedPath}: the frontmatter opened with '---' has no closing '---'`,
+      "warning",
+    );
+
+    await fire("session_shutdown", {}, {});
+  });
 });
