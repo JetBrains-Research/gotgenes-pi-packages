@@ -173,6 +173,28 @@ describe("SubagentManager", () => {
         expect(manager.getRecord(id)!.type).toBe("general-purpose");
       });
 
+      it("uses canonical General-Purpose casing on unknown-type fallback when overridden", () => {
+        ({ manager } = createManager({ registry: registryWith("General-Purpose", { description: "Custom GP" }) }));
+
+        const id = manager.spawn(STUB_SNAPSHOT, "no-such-agent", "test", {
+          description: "d",
+          background: { kind: "explicit", isBackground: true },
+        });
+
+        expect(manager.getRecord(id)!.type).toBe("General-Purpose");
+      });
+
+      it("rejects unknown-type fallback when General-Purpose override is disabled", () => {
+        ({ manager } = createManager({ registry: registryWith("General-Purpose", { enabled: false }) }));
+
+        expect(() =>
+          manager.spawn(STUB_SNAPSHOT, "no-such-agent", "test", {
+            description: "d",
+            background: { kind: "explicit", isBackground: true },
+          }),
+        ).toThrow('Agent type "General-Purpose" is disabled');
+      });
+
       it("throws for a known-but-disabled type", () => {
         ({ manager } = createManager({ registry: registryWith("Plan", { enabled: false }) }));
 

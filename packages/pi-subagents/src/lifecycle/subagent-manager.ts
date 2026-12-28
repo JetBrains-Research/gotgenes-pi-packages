@@ -344,10 +344,10 @@ export class SubagentManager {
    */
   private resolveSpawn(type: string, background: BackgroundRequest): ResolvedSpawn {
     const canonical = this.registry.resolveType(type);
-    if (canonical !== undefined && !this.registry.isValidType(canonical)) {
-      throw new Error(`Agent type "${canonical}" is disabled`);
+    const resolvedType = canonical ?? this.registry.resolveType("general-purpose") ?? "general-purpose";
+    if (!this.registry.isValidType(resolvedType)) {
+      throw new Error(`Agent type "${resolvedType}" is disabled`);
     }
-    const resolvedType = canonical ?? "general-purpose";
     const agentConfig = this.registry.resolveAgentConfig(resolvedType);
     return { type: resolvedType, isBackground: resolveBackgroundMode(agentConfig, background) };
   }

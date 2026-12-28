@@ -5,7 +5,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
-import { type AgentLoadWarning, BUILTIN_TOOL_NAMES } from "#src/config/agent-types";
+import { type AgentLoadWarning, BUILTIN_TOOL_NAMES, setCaseInsensitive } from "#src/config/agent-types";
 import { isLockableField, type LockDeclaration } from "#src/config/invocation-config";
 import { parseThinkingLevel, thinkingLevelError } from "#src/config/thinking-level";
 import { debugLog } from "#src/debug";
@@ -47,15 +47,24 @@ function loadFromDir(
 
   let files: string[];
   try {
-    files = readdirSync(dir).filter(f => f.endsWith(".md"));
+    files = readdirSync(dir)
+      .filter(f => f.endsWith(".md"))
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   } catch (err) {
     debugLog("readdirSync agents dir", err);
     return;
   }
 
+  const seenInDir = new Map<string, string>();
   for (const file of files) {
     const name = basename(file, ".md");
     const filePath = join(dir, file);
+    const lower = name.toLowerCase();
+    const previous = seenInDir.get(lower);
+    if (previous) {
+      debugLog(`custom-agents case collision in ${dir}`, `${file} overrides ${previous}`);
+    }
+    seenInDir.set(lower, file);
 
     let content: string;
     try {
@@ -68,7 +77,7 @@ function loadFromDir(
     const parsed = parseAgentFrontmatter(content, filePath, onWarning);
     if (!parsed) continue;
 
-    agents.set(name, buildAgentConfig(name, parsed.frontmatter, parsed.body, source));
+    setCaseInsensitive(agents, name, buildAgentConfig(name, parsed.frontmatter, parsed.body, source));
   }
 }
 
