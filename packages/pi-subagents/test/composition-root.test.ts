@@ -669,3 +669,125 @@ describe("composition root: shutdown notice", () => {
     );
   });
 });
+
+describe("composition root: malformed custom agent warnings (#1191)", () => {
+  let projectDir: string;
+  let originalHome: string | undefined;
+  let originalAgentDir: string | undefined;
+
+  beforeEach(() => {
+    projectDir = mkdtempSync(join(tmpdir(), "pi-root-yaml-"));
+    mkdirSync(join(projectDir, ".pi", "agents"), { recursive: true });
+    originalHome = process.env.HOME;
+    originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.HOME = projectDir;
+    delete process.env.PI_CODING_AGENT_DIR;
+    vi.spyOn(process, "cwd").mockReturnValue(projectDir);
+  });
+
+  afterEach(() => {
+    vi.mocked(process.cwd).mockRestore();
+    if (originalHome == null) delete process.env.HOME;
+    else process.env.HOME = originalHome;
+    if (originalAgentDir == null) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+    rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  it("notifies once on session_start, deduplicates repeated tool reloads, and re-notifies if fixed then re-broken", async () => {
+    const brokenPath = join(projectDir, ".pi", "agents", "broken.md");
+    writeFileSync(brokenPath, "---\ndescription: a: b: c\n---\n\nBroken.");
+    writeFileSync(
+      join(projectDir, ".pi", "agents", "healthy.md"),
+      "---\ndescription: Healthy\n---\n\nHealthy.",
+    );
+
+    vi.mocked(createSubagentSession).mockResolvedValue(
+      toSubagentSession(createSubagentSessionStub(createMockSession(), "/sessions/child.jsonl")),
+    );
+    const { pi, tools, fire } = makePi();
+    subagentsExtension(pi);
+
+    const notify = vi.fn();
+    const ui = { ...makeRecordingUI(), notify };
+    const ctx = makeSessionStartCtx(makeParentRegistry().registry, ui, true);
+
+    await fire("session_start", {}, ctx);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringContaining(brokenPath),
+      "warning",
+    );
+    expect(String(notify.mock.calls[0][0])).not.toContain("\n");
+
+    // Repeated subagent tool execution reloads the registry, but does not spam the same warning.
+    await tools.get("subagent").execute(
+      "tc-1",
+      { prompt: "hi", description: "child", subagent_type: "healthy", run_in_background: true },
+      undefined,
+      undefined,
+      ctx,
+    );
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    // Fixing the file clears the warning state; re-breaking it notifies again.
+    writeFileSync(brokenPath, "---\ndescription: Fixed\n---\n\nFixed.");
+    await tools.get("subagent").execute(
+      "tc-2",
+      { prompt: "hi", description: "child", subagent_type: "healthy", run_in_background: true },
+      undefined,
+      undefined,
+      ctx,
+    );
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    writeFileSync(brokenPath, "---\ndescription: a: b: c\n---\n\nBroken again.");
+    await tools.get("subagent").execute(
+      "tc-3",
+      { prompt: "hi", description: "child", subagent_type: "healthy", run_in_background: true },
+      undefined,
+      undefined,
+      ctx,
+    );
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenLastCalledWith(
+      expect.stringContaining(brokenPath),
+      "warning",
+    );
+
+    await fire("session_shutdown", {}, {});
+  });
+
+  it("does not latch or emit warnings when ctx.hasUI is false, and re-notifies after session_before_switch", async () => {
+    const brokenPath = join(projectDir, ".pi", "agents", "broken.md");
+    writeFileSync(brokenPath, "---\ndescription: a: b: c\n---\n\nBroken.");
+
+    const { pi, fire } = makePi();
+    subagentsExtension(pi);
+
+    const headlessNotify = vi.fn();
+    const headlessCtx = makeSessionStartCtx(
+      makeParentRegistry().registry,
+      { ...makeRecordingUI(), notify: headlessNotify } as any,
+      false,
+    );
+    await fire("session_start", {}, headlessCtx);
+    expect(headlessNotify).not.toHaveBeenCalled();
+
+    // Switching to an interactive UI session still emits the unlatched warning.
+    const uiNotify = vi.fn();
+    const uiCtx = makeSessionStartCtx(
+      makeParentRegistry().registry,
+      { ...makeRecordingUI(), notify: uiNotify } as any,
+      true,
+    );
+    await fire("session_start", {}, uiCtx);
+    expect(uiNotify).toHaveBeenCalledTimes(1);
+
+    await fire("session_before_switch", {}, {});
+    await fire("session_start", {}, uiCtx);
+    expect(uiNotify).toHaveBeenCalledTimes(2);
+
+    await fire("session_shutdown", {}, {});
+  });
+});

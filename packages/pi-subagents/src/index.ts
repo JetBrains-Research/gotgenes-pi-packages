@@ -70,7 +70,11 @@ export default function (pi: ExtensionAPI) {
     createWorkspaceNoticeRenderer(),
   );
 
-  const registry = new AgentTypeRegistry(() => loadCustomAgents(process.cwd()));
+  const agentLoadWarnings = new AgentLoadWarningNotifier();
+  const registry = new AgentTypeRegistry(
+    (onWarning) => loadCustomAgents(process.cwd(), onWarning),
+    (warnings) => agentLoadWarnings.notify(warnings),
+  );
 
   // ---- Runtime: all mutable extension state in one place ----
   const runtime = createSubagentRuntime();
@@ -226,8 +230,14 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", (event, ctx) => lifecycle.handleSessionStart(event, ctx));
   pi.on("session_start", (event, ctx) => widgetEvents.handleSessionStart(event, ctx));
+  pi.on("session_start", (_event, ctx) => {
+    agentLoadWarnings.setContext(ctx);
+    agentLoadWarnings.notify(registry.getLoadWarnings(), ctx);
+  });
   pi.on("session_before_switch", () => lifecycle.handleSessionBeforeSwitch());
+  pi.on("session_before_switch", () => agentLoadWarnings.reset());
   pi.on("session_shutdown", (event) => lifecycle.handleSessionShutdown(event));
+  pi.on("session_shutdown", () => agentLoadWarnings.setContext(undefined));
   // Registered after the lifecycle handler on purpose. Pi awaits an extension's
   // handlers for an event in registration order, so the widget is torn down once
   // `abortAll()` and the awaited `manager.dispose()` have finished — no terminal
@@ -288,4 +298,45 @@ export default function (pi: ExtensionAPI) {
       });
     },
   });
+}
+
+interface WarningNotifyContext {
+  readonly hasUI?: boolean;
+  readonly ui?: {
+    readonly notify?: (message: string, type?: "info" | "warning" | "error") => void;
+  };
+}
+
+class AgentLoadWarningNotifier {
+  private readonly notified = new Set<string>();
+  private ctx: WarningNotifyContext | undefined;
+
+  setContext(ctx: WarningNotifyContext | undefined): void {
+    this.ctx = ctx;
+  }
+
+  reset(): void {
+    this.notified.clear();
+  }
+
+  notify(
+    warnings: readonly { readonly filePath: string; readonly reason: string }[],
+    ctx: WarningNotifyContext | undefined = this.ctx,
+  ): void {
+    const active = new Set<string>();
+    const notifyFn = ctx?.hasUI ? ctx.ui?.notify : undefined;
+    for (const warning of warnings) {
+      const key = `${warning.filePath}\0${warning.reason}`;
+      active.add(key);
+      if (notifyFn && !this.notified.has(key)) {
+        notifyFn(`Skipped custom agent ${warning.filePath}: ${warning.reason}`, "warning");
+        this.notified.add(key);
+      }
+    }
+    for (const key of this.notified) {
+      if (!active.has(key)) {
+        this.notified.delete(key);
+      }
+    }
+  }
 }

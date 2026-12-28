@@ -8,6 +8,14 @@
 import { DEFAULT_AGENTS } from "#src/config/default-agents";
 import type { AgentConfig } from "#src/types";
 
+// ── AgentLoadWarning ─────────────────────────────────────────────────────────
+
+/** Warning recorded when a custom agent markdown file cannot be loaded. */
+export interface AgentLoadWarning {
+  readonly filePath: string;
+  readonly reason: string;
+}
+
 // ── AgentConfigLookup interface ──────────────────────────────────────────────
 
 /**
@@ -30,11 +38,17 @@ export interface AgentConfigLookup {
  */
 export class AgentTypeRegistry implements AgentConfigLookup {
   private agents = new Map<string, AgentConfig>();
+  private loadWarnings: AgentLoadWarning[] = [];
 
   /** The three embedded default agent names. */
   static readonly DEFAULT_AGENT_NAMES = ["general-purpose", "Explore", "Plan"] as const;
 
-  constructor(private loadUserAgents: () => Map<string, AgentConfig>) {
+  constructor(
+    private loadUserAgents: (
+      onWarning?: (warning: AgentLoadWarning) => void,
+    ) => Map<string, AgentConfig>,
+    private onReload?: (warnings: readonly AgentLoadWarning[]) => void,
+  ) {
     this.reload();
   }
 
@@ -44,12 +58,22 @@ export class AgentTypeRegistry implements AgentConfigLookup {
    */
   reload(): void {
     this.agents.clear();
+    this.loadWarnings = [];
     for (const [name, config] of DEFAULT_AGENTS) {
       this.agents.set(name, config);
     }
-    for (const [name, config] of this.loadUserAgents()) {
+    const userAgents = this.loadUserAgents((warning) => {
+      this.loadWarnings.push(warning);
+    });
+    for (const [name, config] of userAgents) {
       this.agents.set(name, config);
     }
+    this.onReload?.(this.loadWarnings);
+  }
+
+  /** Warnings recorded during the most recent agent load/reload. */
+  getLoadWarnings(): readonly AgentLoadWarning[] {
+    return this.loadWarnings;
   }
 
   /** Resolve a type name case-insensitively. Returns the canonical key or undefined. */
