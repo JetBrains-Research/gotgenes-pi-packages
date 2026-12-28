@@ -514,4 +514,86 @@ Agent prompt.`);
       }
     });
   });
+
+  describe("unclosed frontmatter delimiter (#1196)", () => {
+    it("skips a file starting with --- and no closing --- while still loading valid siblings", () => {
+      writeAgent("unclosed", "---\ndescription: Read-only\ntools: read\n\nYou are read-only.");
+      writeAgent("good", "---\ndescription: Good\n---\n\nGood.");
+
+      const warnings: { filePath: string; reason: string }[] = [];
+      const result = loadCustomAgents(tmpDir, (warning) => warnings.push(warning));
+
+      expect([...result.keys()]).toEqual(["good"]);
+      expect(warnings).toEqual([
+        {
+          filePath: join(tmpDir, ".pi", "agents", "unclosed.md"),
+          reason: "the frontmatter opened with '---' has no closing '---'",
+        },
+      ]);
+    });
+
+    it("detects unclosed frontmatter with CRLF line endings and UTF-8 BOM", () => {
+      writeAgent("crlf", "---\r\ndescription: CRLF unclosed\r\ntools: read\r\nPrompt.");
+      writeAgent("bom", "\uFEFF---\ndescription: BOM unclosed\ntools: read\nPrompt.");
+      writeAgent("closed-crlf", "---\r\ndescription: Closed CRLF\r\ntools: read\r\n---\r\nPrompt.");
+
+      const warnings: { filePath: string; reason: string }[] = [];
+      const result = loadCustomAgents(tmpDir, (warning) => warnings.push(warning));
+
+      expect([...result.keys()]).toEqual(["closed-crlf"]);
+      expect(result.get("closed-crlf")!.toolNames).toEqual(["read"]);
+      expect(warnings.map((w) => w.filePath).sort()).toEqual([
+        join(tmpDir, ".pi", "agents", "bom.md"),
+        join(tmpDir, ".pi", "agents", "crlf.md"),
+      ]);
+      for (const warning of warnings) {
+        expect(warning.reason).toBe("the frontmatter opened with '---' has no closing '---'");
+      }
+    });
+
+    it("loads plain markdown starting with ---- or ---text without false positives", () => {
+      writeAgent("plain", "Just instructions without frontmatter.");
+      writeAgent("empty-fm", "---\n---\nBody after empty frontmatter.");
+      writeAgent("four-dashes", "----\nPlain markdown starting with four dashes.");
+      writeAgent("banner", "---IMPORTANT---\nPlain markdown with banner.");
+
+      const warnings: { filePath: string; reason: string }[] = [];
+      const result = loadCustomAgents(tmpDir, (warning) => warnings.push(warning));
+
+      expect([...result.keys()].sort()).toEqual(["banner", "empty-fm", "four-dashes", "plain"]);
+      expect(warnings).toEqual([]);
+    });
+
+    it("rejects non-line-level closing fences like \\n---not-close instead of leaking into systemPrompt", () => {
+      writeAgent("bad-close", "---\ndescription: Almost closed\n---not-close\nBody.");
+      writeAgent("good", "---\ndescription: Good\n---\n\nGood.");
+
+      const warnings: { filePath: string; reason: string }[] = [];
+      const result = loadCustomAgents(tmpDir, (warning) => warnings.push(warning));
+
+      expect([...result.keys()]).toEqual(["good"]);
+      expect(warnings).toEqual([
+        {
+          filePath: join(tmpDir, ".pi", "agents", "bad-close.md"),
+          reason: "the frontmatter opened with '---' has no closing '---'",
+        },
+      ]);
+    });
+
+    it("handles unclosed frontmatter followed by a body horizontal rule without crashing discovery", () => {
+      writeAgent(
+        "body-hr",
+        "---\ndescription: Unclosed\ntools: read\n\nBody paragraph: with: colons\n\n---\n\nFooter.",
+      );
+      writeAgent("good", "---\ndescription: Good\n---\n\nGood.");
+
+      const warnings: { filePath: string; reason: string }[] = [];
+      const result = loadCustomAgents(tmpDir, (warning) => warnings.push(warning));
+
+      expect([...result.keys()]).toEqual(["good"]);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0].filePath).toBe(join(tmpDir, ".pi", "agents", "body-hr.md"));
+      expect(warnings[0].reason.length).toBeGreaterThan(0);
+    });
+  });
 });
