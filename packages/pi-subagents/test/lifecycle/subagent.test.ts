@@ -2508,4 +2508,51 @@ describe("Subagent", () => {
 			expect(agent.latestRun.kind).toBe(kind);
 		});
 	});
+
+	describe("abort during pre-turn startup", () => {
+		it("disposes a prepared workspace and never calls createSubagentSession when aborted during prepare()", async () => {
+			const gate = Promise.withResolvers<ReturnType<typeof makeWorkspace>>();
+			const workspace = makeWorkspace("/ws/aborted");
+			const factory = vi.fn(async () => toSubagentSession(createSubagentSessionStub()));
+			const onRunFinished = vi.fn();
+			const agent = createRunnableAgent({
+				createSubagentSession: factory,
+				workspaceProvider: { prepare: vi.fn(() => gate.promise) },
+				observer: { onRunFinished },
+			});
+
+			const runPromise = agent.run();
+			await Promise.resolve();
+			expect(agent.abort()).toBe(true);
+			gate.resolve(workspace);
+			await runPromise;
+
+			expect(factory).not.toHaveBeenCalled();
+			expect(workspace.dispose).toHaveBeenCalledExactlyOnceWith({ status: "stopped", description: "run test" });
+			expect(agent.status).toBe("stopped");
+			expect(onRunFinished).toHaveBeenCalledOnce();
+		});
+
+		it("disposes a session created while aborting without starting its turn loop", async () => {
+			const stub = createSubagentSessionStub();
+			const gate = Promise.withResolvers<ReturnType<typeof toSubagentSession>>();
+			const factory = vi.fn(() => gate.promise);
+			const onRunFinished = vi.fn();
+			const agent = createRunnableAgent({
+				createSubagentSession: factory,
+				observer: { onRunFinished },
+			});
+
+			const runPromise = agent.run();
+			await Promise.resolve();
+			expect(agent.abort()).toBe(true);
+			gate.resolve(toSubagentSession(stub));
+			await runPromise;
+
+			expect(stub.dispose).toHaveBeenCalledOnce();
+			expect(stub.runTurnLoop).not.toHaveBeenCalled();
+			expect(agent.status).toBe("stopped");
+			expect(onRunFinished).toHaveBeenCalledOnce();
+		});
+	});
 });

@@ -413,11 +413,19 @@ export class Subagent {
 				this.fail(run, err);
 				return;
 			}
+			// Aborted while preparing the workspace: release the prepared workspace
+			// and stop before creating a child session (or allocating temp dirs).
+			if (run.signal.aborted) {
+				this.disposeWorkspaceQuietly(run, "stopped");
+				this.endBeforeStart(run);
+				return;
+			}
 		}
 
 		const runConfig = this.execution.getRunConfig?.();
+		let session: SubagentSession;
 		try {
-			this.subagentSession = await this.execution.createSubagentSession({
+			session = await this.execution.createSubagentSession({
 				snapshot: this.execution.snapshot,
 				type: this.type,
 				cwd,
@@ -438,9 +446,22 @@ export class Subagent {
 			});
 		} catch (err) {
 			// The factory disposed its own session on a post-creation failure.
+			if (run.signal.aborted) {
+				this.disposeWorkspaceQuietly(run, "stopped");
+				this.endBeforeStart(run);
+				return;
+			}
 			this.fail(run, err);
 			return;
 		}
+
+		if (run.signal.aborted) {
+			await disposeQuietly(session, "aborted child session dispose");
+			this.disposeWorkspaceQuietly(run, "stopped");
+			this.endBeforeStart(run);
+			return;
+		}
+		this.subagentSession = session;
 
 		this.flushPendingSteers();
 		this.execution.observer?.onSessionCreated?.(this);
